@@ -156,12 +156,12 @@ def main():
         integer, pointer, size, pointer, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
         pointer, pointer, size,
     ]
-    for row in json.loads((fixtures / "restore.json").read_text()):
+    for row in json.loads((fixtures / "restore.json").read_text()) + json.loads((fixtures / "subwallets.json").read_text()):
         for material, key_field, seed_size in ((row["suite"], "primary", 32), (2, "rescue", 48)):
             input_master = ctypes.create_string_buffer(master, 32)
             output = ctypes.create_string_buffer(seed_size)
             assert lib.tos_quantum_derive_and_wipe(material, input_master, 32, bytes([0x42]) * 32,
-                                                   42, 0, 0, None, output, seed_size) == 0
+                                                   42, row.get("wallet_id", 0), 0, None, output, seed_size) == 0
             assert input_master.raw == bytes(32)
             expected = bytes.fromhex(row[key_field])
             key = ctypes.create_string_buffer(len(expected))

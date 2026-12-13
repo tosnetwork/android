@@ -126,7 +126,7 @@ class QuantumPaymentOutboxTest {
                     signerCalls.incrementAndGet(); signerEntered.countDown()
                     check(signerRelease.await(10, TimeUnit.SECONDS)) { "Cancellation did not interrupt the signing seam" }
                     ByteArray(0)
-                }, { now })
+                }, { now }, { record, plan -> check(record.identity == plan.identity) })
             val authorization = scope.async { coordinator.authorizeAndEstimate(payment) }
             assertTrue("Coordinator did not reach protected-custody signing", signerEntered.await(10, TimeUnit.SECONDS))
             val beforeCancel = checkNotNull(QuantumPaymentOutbox(context).pending(identity))

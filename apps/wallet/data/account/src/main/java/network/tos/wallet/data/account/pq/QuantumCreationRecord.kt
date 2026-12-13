@@ -14,10 +14,10 @@ import java.util.UUID
  * Resuming also requires the stored or original mnemonic; this is not a secret backup or current authority. */
 class QuantumCreationRecord(val id: UUID, val profile: QuantumNetworkProfile, val identity: TosQuantumSelfPayIdentity) {
     init {
-        require(identity.wallet.initialAuthority.globalId == profile.globalId && identity.wallet.walletId == 0L)
+        require(identity.wallet.initialAuthority.globalId == profile.globalId)
     }
-    fun encode(): ByteArray = JSONObject().put("version", 1).put("id", id.toString())
-        .put("profile", profile.json()).put("account", 0).put("generation", 0)
+    fun encode(): ByteArray = JSONObject().put("version", if (identity.wallet.walletId == 0L) 1 else 2).put("id", id.toString())
+        .put("profile", profile.json()).put("account", identity.wallet.walletId).put("generation", 0)
         .put("identity", WalletIdentity.Quantum(identity).toBase64()).toString().toByteArray(Charsets.UTF_8)
 
     fun save(context: Context) {
@@ -60,11 +60,17 @@ class QuantumCreationRecord(val id: UUID, val profile: QuantumNetworkProfile, va
             require(bytes.size in 1..32768)
             val value = JSONObject(bytes.toString(Charsets.UTF_8))
             require(value.keys().asSequence().toSet() == setOf("version", "id", "profile", "account", "generation", "identity"))
-            require(value.get("version") == 1 && value.get("account") == 0 && value.get("generation") == 0)
+            val account = value.get("account")
+            require(account is Int || account is Long)
+            val index = (account as Number).toLong()
+            require(index in 0..0xffffffffL && value.get("generation") == 0)
+            require(value.get("version") == if (index == 0L) 1 else 2)
             val id = UUID.fromString(value.getString("id"))
             require(id.toString() == value.getString("id"))
             return QuantumCreationRecord(id, QuantumNetworkProfile.parse(value.getJSONObject("profile")),
-                WalletIdentity.quantumFromBase64(value.getString("identity")))
+                WalletIdentity.quantumFromBase64(value.getString("identity"))).also {
+                require(it.identity.wallet.walletId == index) { "Enrollment derivation differs from the birth wallet ID" }
+            }
         }
     }
 }

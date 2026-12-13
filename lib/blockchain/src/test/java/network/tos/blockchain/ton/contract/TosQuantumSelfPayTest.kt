@@ -22,30 +22,43 @@ class TosQuantumSelfPayTest {
     }
 
     @Test fun allContractVersionsMatchNativeRestoreAndPaymentVectors() {
-        val stream = requireNotNull(javaClass.classLoader?.getResourceAsStream("self-pay-v17/restore.json"))
-        val vectors = Json.parseToJsonElement(stream.bufferedReader().use { it.readText() }).jsonArray
+        val vectors = listOf("restore.json", "subwallets.json").flatMap { name ->
+            val stream = requireNotNull(javaClass.classLoader?.getResourceAsStream("self-pay-v17/$name"))
+            Json.parseToJsonElement(stream.bufferedReader().use { it.readText() }).jsonArray
+        }
         for (row in vectors.map { it.jsonObject }) {
             fun field(name: String) = row.getValue(name).jsonPrimitive.content
             val contract = SelfPayContract.entries.single { it.version == field("version").toInt() }
             assertEquals(field("suite").toInt(), contract.suite)
             val namespace = ByteArray(32) { 0x42 }
             val authority = QuantumSelfPayAuthority(42, namespace, hex(field("primary")), hex(field("rescue")), contract = contract)
-            val wallet = TosQuantumSelfPayWallet(authority)
+            val walletId = row["wallet_id"]?.jsonPrimitive?.long ?: 0L
+            val wallet = TosQuantumSelfPayWallet(authority, walletId)
             assertArrayEquals(hex(field("authority")), authority.hash)
-            assertArrayEquals(hex(field("code_hash")), wallet.code.hash().toByteArray())
+            row["code_hash"]?.let { assertArrayEquals(hex(it.jsonPrimitive.content), wallet.code.hash().toByteArray()) }
             assertArrayEquals(hex(field("address").substringAfter(':')), wallet.address.address.toByteArray())
-            val expectedInit = org.ton.boc.BagOfCells(hex(field("state_init_boc"))).roots.single()
-            assertEquals(expectedInit, wallet.stateInit)
+            row["state_init_boc"]?.let { assertEquals(org.ton.boc.BagOfCells(hex(it.jsonPrimitive.content)).roots.single(), wallet.stateInit) }
             val identity = TosQuantumSelfPayIdentity(wallet)
             assertEquals(identity, TosQuantumSelfPayIdentity.fromBoc(identity.toBoc()))
             val cp48 = buildCell {
                 storeUInt(0xa1, 8); storeBytes(namespace); storeUInt(0, 64); storeUInt(0, 16); storeBit(false)
                 storeBytes(hex("5e4380aedc95f8cb72de55f7506de0269b47c03ad1d1ed0e5184c332544262c0"))
             }
-            val request = TosQuantumSelfPayRequest(wallet.address, QuantumSelfPayState(authority), QuantumAuthRole.PRIMARY,
+            val request = TosQuantumSelfPayRequest(wallet.address, QuantumSelfPayState(authority, walletId), QuantumAuthRole.PRIMARY,
                 1900000000L, QuantumSelfPayAction.Execute(Cell.empty()), 1899999999L, cp48)
             assertArrayEquals(hex(field("request_hash")), request.digest)
             QuantumStoredSelfPayRequest.parse(request.request).requireIdentity(identity)
+        }
+    }
+
+    @Test fun oldExperimentalNumberingIsRejectedBeforeAcceptingAnIdentity() {
+        for ((contract, oldSuite) in listOf(SelfPayContract.V2 to 5, SelfPayContract.V3 to 6)) {
+            val wrong = buildCell {
+                storeUInt(contract.version, 8); storeInt(42, 32); storeBytes(ByteArray(32) { 0x42 })
+                storeUInt(oldSuite, 8); storeRef(TosPqWallet.byteChain(ByteArray(contract.keySize) { 7 }))
+                storeBytes(ByteArray(32) { 8 }); storeUInt(QuantumPolicy.READY.id, 8)
+            }
+            assertThrows(IllegalArgumentException::class.java) { QuantumSelfPayAuthority.parse(wrong) }
         }
     }
 

@@ -25,6 +25,29 @@ class QuantumOrdinaryRestoreTest {
         }
     }
 
+    @Test fun retainedVersionedKeysCanRestoreAfterConfigureAndLock() {
+        for (contract in listOf(SelfPayContract.V2, SelfPayContract.V3)) {
+            val original = QuantumSelfPayAuthority(1, authority.namespace, ByteArray(contract.keySize) { 11 },
+                authority.rescueKey, contract = contract)
+            val retained = TosQuantumSelfPayIdentity(TosQuantumSelfPayWallet(original, 42))
+            val required = QuantumSelfPayAuthority(1, original.namespace, original.primaryKey, original.rescueKey,
+                QuantumPolicy.REQUIRED, contract)
+            QuantumOrdinaryRestore.requireUsable(retained, active(required, 42, 1 shl contract.suite, nonce = ULong.MAX_VALUE))
+            val retainedRescue = QuantumSelfPayAuthority(1, original.namespace, ByteArray(contract.keySize) { 21 },
+                original.rescueKey, QuantumPolicy.REQUIRED, contract)
+            QuantumOrdinaryRestore.requireUsable(retained, active(retainedRescue, 42, 1 shl contract.suite))
+            val rotated = QuantumSelfPayAuthority(1, original.namespace, original.primaryKey, ByteArray(32) { 20 },
+                QuantumPolicy.REQUIRED, contract)
+            assertThrows(IllegalStateException::class.java) {
+                QuantumOrdinaryRestore.requireUsable(retained, active(rotated, 42))
+            }
+            assertThrows(IllegalStateException::class.java) {
+                QuantumOrdinaryRestore.requireUsable(retained, QuantumSelfPayAccount.Status.Active(
+                    QuantumSelfPayState(required, 42, retired = 1 shl contract.suite, rescueNonce = ULong.MAX_VALUE)))
+            }
+        }
+    }
+
     @Test fun frozenAccountRequiresSeparateRecovery() {
         assertThrows(IllegalStateException::class.java) {
             QuantumOrdinaryRestore.requireUsable(identity, QuantumSelfPayAccount.Status.Frozen(ByteArray(32)))

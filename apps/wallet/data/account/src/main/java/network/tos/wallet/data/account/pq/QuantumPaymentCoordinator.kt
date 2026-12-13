@@ -21,6 +21,8 @@ class QuantumPaymentCoordinator internal constructor(
     private val broadcaster: (ByteArray) -> Unit,
     private val signer: (QuantumPaymentOutbox.Entry, UUID) -> ByteArray,
     private val now: () -> Long = { System.currentTimeMillis() / 1000 },
+    private val requirePaymentKey: (QuantumCreationRecord, QuantumPreparedPayment) -> Unit =
+        { record, payment -> QuantumCreationCustody(context).requirePaymentKey(record, payment) },
 ) {
     constructor(context: Context, transport: QuantumProofTransport, broadcaster: (ByteArray) -> Unit) :
         this(context.applicationContext, transport, broadcaster, { entry, id ->
@@ -87,6 +89,7 @@ class QuantumPaymentCoordinator internal constructor(
         val outbox = QuantumPaymentOutbox(context)
         val record = QuantumCreationRecord.load(context, payment.walletId)
         check(record.identity == payment.identity && sameProfile(record.profile, payment.profile))
+        requirePaymentKey(record, payment)
         val entry = outbox.reserve(payment, now())
         outbox.sign(entry) { stored -> job.check(); payment.requireFresh(now()); signer(stored, payment.walletId) }
         job.check()

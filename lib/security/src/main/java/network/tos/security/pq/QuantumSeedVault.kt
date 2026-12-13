@@ -110,6 +110,9 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
     fun publicKey(id: String, role: QuantumRole, context: Context, wrappingKey: SecretKey): ByteArray =
         withSeed(id, role, context, wrappingKey) { context.publicKey(role, it) }
 
+    fun registeredPublicKey(id: String, role: QuantumRole, context: Context, wrappingKey: SecretKey): ByteArray =
+        withCustody(id, role, context, wrappingKey, true) { context.publicKey(role, it) }
+
     /** Original native 24-word creation only; imported/rotated roles retain their own stored provenance.
      * Caller authenticates and proves this birth/profile/current authority before and after export.
      * Only ciphertext leaves the vault. Both roles must exist in authenticated original 0/0 custody. */
@@ -129,7 +132,7 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
             try {
                 for (role in QuantumRole.entries) {
                     val key = if (role == QuantumRole.PRIMARY) authority.primaryKey else authority.rescueKey
-                    roles += QuantumBackupPayload.Role(role.id, 0, 0, ByteArray(role.seedSize),
+                    roles += QuantumBackupPayload.Role(role.id, birth.wallet.walletId, 0, ByteArray(role.seedSize),
                         MessageDigest.getInstance("SHA-256").digest(key), 2, indices.copyOf(), byteArrayOf(), byteArrayOf())
                 }
             } finally { indices.fill(0) }

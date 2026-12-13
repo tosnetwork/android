@@ -118,6 +118,21 @@ class QuantumRetirementDeviceTest {
             assertNull(f.outbox.pending(f.identity))
         }
     }
+    @Test fun persistedRescueDecisionDecodesAfterRestartAndRejectsPrimaryEntry() = Fixture().use { f ->
+        val entry = f.entry(QuantumPaymentOutbox.Phase.SIGNING, f.shardTime - 1)
+        val raw = f.journal.readBytes()
+        val cap = runBlocking { f.reader().retirementExpiry(f.id, f.identity) }
+        val primary = f.outbox.retire(cap, null) { f.now }
+        val changed = JSONObject(primary.decision).put("role", "RESCUE").toString()
+        val rescue = QuantumAuthorizationRetirement.Summary(changed, primary.state, primary.completedAt)
+        val reopened = QuantumAuthorizationRetirement.Summary.parse(rescue.bytes())
+        assertThrows(IllegalStateException::class.java) { reopened.requireEntry(entry, raw) }
+        assertThrows(IllegalArgumentException::class.java) {
+            QuantumAuthorizationRetirement.Summary(JSONObject(changed).put("role", "UNKNOWN").toString(), primary.state, primary.completedAt)
+        }
+        Unit
+    }
+
     @Test fun durableFaultWindowsKeepSlotBlockedAndResumeFromFullSnapshot() {
         val points = listOf(
             "snapshot.before_open", "snapshot.before_write", "snapshot.before_file_sync", "snapshot.after_file_sync",

@@ -143,9 +143,9 @@ internal class QuantumCreationCustody internal constructor(
             master = network.tos.blockchain.TosQuantumMnemonic.masterAndWipePassword(words.toList(), CharArray(0))
             val original = birth.wallet.initialAuthority
             primary = network.tos.security.pq.QuantumKdf.deriveAndWipe(original.contract.primaryMaterial,
-                master.copyOf(), original.namespace, original.globalId, 0, 0)
+                master.copyOf(), original.namespace, original.globalId, birth.wallet.walletId, 0)
             rescue = network.tos.security.pq.QuantumKdf.deriveAndWipe(network.tos.security.pq.QuantumKdf.Material.RESCUE,
-                master.copyOf(), original.namespace, original.globalId, 0, 0)
+                master.copyOf(), original.namespace, original.globalId, birth.wallet.walletId, 0)
             check(QuantumCrypto.primaryPublicKey(original.contract.primarySuite, primary).contentEquals(original.primaryKey) &&
                 QuantumCrypto.publicKey(QuantumRole.RESCUE, rescue).contentEquals(original.rescueKey)) {
                 "Original privacy master differs from birth provenance"
@@ -196,6 +196,15 @@ internal class QuantumCreationCustody internal constructor(
 
     fun signPayment(id: UUID, context: QuantumSeedVault.Context, expectedPublicKey: ByteArray, digest: ByteArray): ByteArray =
         roles.sign(id.toString(), QuantumRole.PRIMARY, context, wrappingKey(false), expectedPublicKey, QuantumPurpose.SELF_PAY, digest)
+
+    fun requirePaymentKey(record: QuantumCreationRecord, payment: QuantumPreparedPayment) {
+        val wallet = record.identity.wallet
+        val authority = wallet.initialAuthority
+        val role = if (payment.request.role == QuantumAuthRole.PRIMARY) QuantumRole.PRIMARY else QuantumRole.RESCUE
+        val binding = QuantumSeedVault.Context(authority.namespace, authority.globalId, wallet.walletId, 0, authority.contract)
+        val key = roles.registeredPublicKey(record.id.toString(), role, binding, wrappingKey(false))
+        check(key.contentEquals(payment.signingPublicKey)) { "This device does not hold the selected current payment key" }
+    }
 
     fun signRegisteredPayment(id: UUID, network: ByteArray, globalId: Int, expectedPublicKey: ByteArray, digest: ByteArray,
         contract: SelfPayContract = SelfPayContract.V1, role: QuantumAuthRole = QuantumAuthRole.PRIMARY): ByteArray {
