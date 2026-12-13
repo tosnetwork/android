@@ -89,7 +89,7 @@ class StartScreen: BaseFragment(R.layout.fragment_intro) {
             // Authenticate a fresh proof against the locally selected anchor
             // before asking the user to create and confirm a recovery backup.
             val ready = try {
-                withContext(Dispatchers.IO) { accounts.preflightQuantumNetwork(creationId) }
+                withContext(Dispatchers.IO) { accounts.preflightQuantumSelectionNetwork(creationId) }
                 true
             } catch (cancelled: CancellationException) {
                 throw cancelled

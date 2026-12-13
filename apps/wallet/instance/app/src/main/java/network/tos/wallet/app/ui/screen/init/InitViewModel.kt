@@ -149,6 +149,8 @@ class InitViewModel(
     private var quantumRecoveryMnemonic: List<String>? = null
     private var quantumRecoveryProfile: QuantumNetworkProfile? = null
     private var recoveryContract: SelfPayContract? = null
+    private var recoveryWalletId: Long = 0
+    private var recoveryExpectedAddress: String? = null
 
     val canChooseCreationContract: Boolean get() = savedState.quantumCreationId == null
     var creationContract: SelfPayContract
@@ -433,13 +435,19 @@ class InitViewModel(
         return false
     }
 
-    suspend fun setQuantumMnemonic(words: List<String>, confirmedProfile: QuantumNetworkProfile, contract: SelfPayContract): Boolean {
+    suspend fun setQuantumMnemonic(
+        words: List<String>, confirmedProfile: QuantumNetworkProfile, contract: SelfPayContract,
+        walletId: Long, expectedAddress: String?
+    ): Boolean {
+        require(walletId in 0..0xffffffffL)
         val normalized = TosV1Mnemonic.normalize(words)
         if (normalized.size != 24 || !TosV1Mnemonic.isValid(normalized)) return false
         savedState.mnemonicProfile = TosV1Mnemonic.Profile.TOS
         quantumRecoveryMnemonic = normalized.toList()
         quantumRecoveryProfile = confirmedProfile
         recoveryContract = contract
+        recoveryWalletId = walletId
+        recoveryExpectedAddress = expectedAddress
         // Remove any phrase retained by an earlier recovery attempt/version.
         savedState.mnemonic = null
         savedState.quantumRecovery = true
@@ -830,7 +838,7 @@ class InitViewModel(
         val profile = QuantumNetworkProfile.effective(context)
         // Every new-wallet entry point must authenticate the same profile that
         // will be displayed with the backup and used when publishing the wallet.
-        accountRepository.preflightQuantumNetwork(confirmedProfile = profile)
+        accountRepository.preflightQuantumSelectionNetwork(confirmedProfile = profile)
         newWalletNetworkProfile = profile
         AndroidSecureRandom.seed(entropyHelper.getSeed(512))
         val mnemonic = TosV1Mnemonic.generate(random = AndroidSecureRandom)
@@ -889,7 +897,10 @@ class InitViewModel(
                 )
                 require(TosV1Mnemonic.isValid(mnemonic) && mnemonic.size == 24) { "A valid 24-word native TOS phrase is required" }
                 val label = buildNewLabel(SimpleAccount(version = WalletVersion.QUANTUM_SELF_PAY))
-                val wallet = accountRepository.restoreQuantumWallet(label, mnemonic, profile, contract = requireNotNull(recoveryContract))
+                val wallet = accountRepository.restoreQuantumWallet(
+                    label, mnemonic, profile, contract = requireNotNull(recoveryContract),
+                    walletId = recoveryWalletId, expectedAddress = recoveryExpectedAddress
+                )
                 savedState.quantumCreationId = wallet.id
                 analytics.simpleTrackEvent("wallet_import", hashMapOf("wallet_type" to wallet.version.title))
                 return@withContext listOf(wallet)

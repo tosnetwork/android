@@ -9,12 +9,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.appcompat.app.AlertDialog
 import network.tos.blockchain.TosV1Mnemonic
 import network.tos.blockchain.ton.contract.SelfPayContract
 import androidx.appcompat.widget.LinearLayoutCompat
+import androidx.core.widget.doAfterTextChanged
 import androidx.core.view.updatePadding
 import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.lifecycleScope
@@ -262,11 +264,21 @@ class WordsScreen: BaseFragment(R.layout.fragment_init_words) {
             navigation?.toast(it.localizedMessage ?: getString(R.string.quantum_network_invalid))
             return
         }
-        androidx.appcompat.app.AlertDialog.Builder(requireContext())
+        val identity = layoutInflater.inflate(R.layout.view_quantum_phrase_identity, null)
+        val idField = identity.findViewById<EditText>(R.id.quantum_restore_wallet_id)
+        val addressField = identity.findViewById<EditText>(R.id.quantum_restore_expected_address)
+        idField.setText("0")
+        fun selectedId() = idField.text.toString().toLongOrNull()?.takeIf { it in 0..0xffffffffL }
+        fun expectedAddress() = addressField.text.toString().trim().lowercase().ifEmpty { null }
+        val addressPattern = Regex("0:[0-9a-f]{64}")
+        val dialog = AlertDialog.Builder(requireContext())
+            .setView(identity)
             .setTitle(R.string.quantum_restore_network_confirmation_title)
             .setMessage(getString(R.string.quantum_restore_network_confirmation,
                 profile.globalId, profile.rootHash, profile.fileHash))
             .setPositiveButton(R.string.quantum_restore_network_continue) { _, _ ->
+                val walletId = requireNotNull(selectedId())
+                val address = expectedAddress()
                 lifecycleScope.launch {
                     setLoading()
                     try {
@@ -274,7 +286,7 @@ class WordsScreen: BaseFragment(R.layout.fragment_init_words) {
                             navigation?.toast(Localization.multi_account_secret_wrong)
                         } else {
                             initViewModel.preflightQuantumRecovery(profile, contract)
-                            if (!initViewModel.setQuantumMnemonic(words, profile, contract)) {
+                            if (!initViewModel.setQuantumMnemonic(words, profile, contract, walletId, address)) {
                                 navigation?.toast(Localization.incorrect_phrase)
                             } else {
                                 // The process-local recovery session now owns
@@ -296,7 +308,20 @@ class WordsScreen: BaseFragment(R.layout.fragment_init_words) {
                 network.tos.wallet.app.ui.screen.pq.QuantumNetworkDialog.show(requireContext())
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .create()
+        dialog.setOnShowListener {
+            fun updateContinue() {
+                val validId = selectedId() != null
+                val validAddress = expectedAddress()?.matches(addressPattern) != false
+                idField.error = if (validId) null else getString(R.string.quantum_restore_wallet_id_invalid)
+                addressField.error = if (validAddress) null else getString(R.string.quantum_restore_address_invalid)
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = validId && validAddress
+            }
+            idField.doAfterTextChanged { updateContinue() }
+            addressField.doAfterTextChanged { updateContinue() }
+            updateContinue()
+        }
+        dialog.show()
     }
 
     private fun setLoading() {
