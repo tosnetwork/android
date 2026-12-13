@@ -46,6 +46,7 @@ class QuantumPreparedSuccessorMigration internal constructor(
         require(!successor.primaryKey.contentEquals(submitted.expectedState.authority.primaryKey) &&
             !successor.rescueKey.contentEquals(submitted.expectedState.authority.rescueKey))
         validateObservation(observation, now)
+        QuantumSelfPayNetwork.requireSimulation(observation, now)
         val time = maxOf(now, observation.network.masterchainTime,
             observation.proof.provenAccountTime(QuantumAccountReader.rawAddress(identity)))
         expiresAt = QuantumMigrationDeadline.choose(time, ttl, retainedDeadline)
@@ -70,6 +71,7 @@ class QuantumPreparedSuccessorMigration internal constructor(
 
     fun requireFresh(now: Long) {
         validateObservation(observation, now)
+        QuantumSelfPayNetwork.requireSimulation(observation, now)
         requireBeforeExpiry(observation, now)
     }
 

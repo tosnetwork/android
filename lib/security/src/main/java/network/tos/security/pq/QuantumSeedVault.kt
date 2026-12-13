@@ -181,21 +181,27 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
                 plaintext.fill(0); password.fill('\u0000'); roles.forEach { it.wipe() }
             }
         }
+    private fun signBound(contract: SelfPayContract, role: QuantumRole, purpose: QuantumPurpose,
+                          seed: ByteArray, expectedPublicKey: ByteArray, digest: ByteArray): ByteArray {
+        if (role == QuantumRole.PRIMARY && purpose == QuantumPurpose.SELF_PAY)
+            return QuantumCrypto.signPrimarySelfPay(contract.primarySuite, seed, expectedPublicKey, digest)
+        if (contract != SelfPayContract.V1) require(role == QuantumRole.RESCUE && purpose == contract.rescuePurpose)
+        else require(purpose != QuantumPurpose.SELF_PAY_V2_RESCUE && purpose != QuantumPurpose.SELF_PAY_V3_RESCUE)
+        return QuantumCrypto.sign(role, purpose, seed, expectedPublicKey, digest)
+    }
+
     fun sign(id: String, role: QuantumRole, context: Context, wrappingKey: SecretKey,
              expectedPublicKey: ByteArray, purpose: QuantumPurpose, digest: ByteArray): ByteArray =
         withSeed(id, role, context, wrappingKey) {
-            if (role == QuantumRole.PRIMARY && purpose == QuantumPurpose.SELF_PAY)
-                QuantumCrypto.signPrimarySelfPay(context.contract.primarySuite, it, expectedPublicKey, digest)
-            else QuantumCrypto.sign(role, purpose, it, expectedPublicKey, digest)
+            signBound(context.contract, role, purpose, it, expectedPublicKey, digest)
         }
-    /** V2 resolves derivation from authenticated encrypted custody; v1 is restricted to original 0/0. */
+
+    /** Registered custody authenticates network and contract while retaining its original derivation coordinates. */
     fun signRegistered(id: String, role: QuantumRole, network: ByteArray, globalId: Int, wrappingKey: SecretKey,
                        expectedPublicKey: ByteArray, purpose: QuantumPurpose, digest: ByteArray,
                        contract: SelfPayContract = SelfPayContract.V1): ByteArray =
         withCustody(id, role, Context(network, globalId, 0, 0, contract), wrappingKey, true) {
-            if (role == QuantumRole.PRIMARY && purpose == QuantumPurpose.SELF_PAY)
-                QuantumCrypto.signPrimarySelfPay(contract.primarySuite, it, expectedPublicKey, digest)
-            else QuantumCrypto.sign(role, purpose, it, expectedPublicKey, digest)
+            signBound(contract, role, purpose, it, expectedPublicKey, digest)
         }
     companion object { private val writerLock = Any() }
 }

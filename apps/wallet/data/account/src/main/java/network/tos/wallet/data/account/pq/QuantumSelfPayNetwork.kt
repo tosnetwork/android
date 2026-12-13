@@ -96,6 +96,22 @@ class QuantumSelfPayNetwork private constructor(
             if (contract != SelfPayContract.V1) requireV17(version)
         }
 
+        internal fun requireSimulation(observation: QuantumAccountReader.Observation, now: Long) {
+            observation.requireFresh(now)
+            observation.network.requireSameCheckpoint(observation.proof)
+            val cell = BagOfCells(observation.network.provenConfigParam(8)).roots.single()
+            require(cell.type == CellType.ORDINARY && cell.levelMask.level == 0)
+            val header = cell.beginParse()
+            require(header.loadUInt(8).toInt() == 0xc4)
+            val version = header.loadUInt(32).toLong()
+            header.loadBits(64)
+            require(header.remainingBits == 0 && header.refsPosition == header.refs.size)
+            val contract = observation.identity.wallet.initialAuthority.contract.version
+            if (!network.tos.security.pq.QuantumProofNative.supportsSelfPaySimulation(version, contract)) {
+                throw QuantumNetworkAdmissionException("The installed fee simulator cannot verify V$contract payments on protocol v$version.")
+            }
+        }
+
         private fun requireV17(version: Cell) {
             val header = version.beginParse()
             header.loadUInt(8)

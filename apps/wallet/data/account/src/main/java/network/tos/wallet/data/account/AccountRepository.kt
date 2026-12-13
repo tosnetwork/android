@@ -443,15 +443,13 @@ class AccountRepository(
     /** Authenticate the configured node against the local anchor before exposing a new recovery phrase. */
     suspend fun preflightQuantumNetwork(
         creationId: String? = null,
-        confirmedProfile: QuantumNetworkProfile? = null
+        confirmedProfile: QuantumNetworkProfile? = null,
+        contract: SelfPayContract = SelfPayContract.V1
     ) {
         require(creationId == null || confirmedProfile == null) { "Choose either a pending creation or a confirmed recovery profile" }
-        val profile = confirmedProfile ?: if (creationId == null) {
-            QuantumNetworkProfile.effective(context)
-        } else {
-            pendingQuantumProfile(creationId)
-        }
-        proveQuantumNetwork(profile, recovery = false)
+        val pending = creationId?.let { QuantumCreationRecord.load(context, UUID.fromString(it)) }
+        val profile = pending?.profile ?: confirmedProfile ?: QuantumNetworkProfile.effective(context)
+        proveQuantumNetwork(profile, recovery = false, contract = pending?.identity?.wallet?.initialAuthority?.contract ?: contract)
     }
 
     /** Recovery needs authenticated network identity even after PRIMARY creation admission ends. */
@@ -461,7 +459,7 @@ class AccountRepository(
         finally { quantumBackupImport.unlock() }
     }
 
-    private suspend fun proveQuantumNetwork(profile: QuantumNetworkProfile, recovery: Boolean): ByteArray {
+    private suspend fun proveQuantumNetwork(profile: QuantumNetworkProfile, recovery: Boolean, contract: SelfPayContract = SelfPayContract.V1): ByteArray {
         val id = UUID.randomUUID()
         val session = QuantumProofSession(context, id, profile.anchor())
         var failure: Throwable? = null
@@ -474,7 +472,7 @@ class AccountRepository(
             }
             val verifiedAt = System.currentTimeMillis() / 1000
             return if (recovery) QuantumSelfPayNetwork.recoveryNamespace(proof, profile.globalId, verifiedAt)
-            else QuantumSelfPayNetwork.bind(proof, profile.globalId, verifiedAt, 300).also {
+            else QuantumSelfPayNetwork.bind(proof, profile.globalId, verifiedAt, 300, contract).also {
                 it.requireFresh(verifiedAt)
             }.namespace
         } catch (error: Throwable) {

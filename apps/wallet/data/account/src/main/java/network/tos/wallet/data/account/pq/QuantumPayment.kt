@@ -69,6 +69,7 @@ class QuantumPreparedPayment internal constructor(
     fun requireFresh(now: Long) {
         observation.requireFresh(now); network.requireSameCheckpoint(observation.proof, now)
         QuantumSelfPayGas.requirePayment(observation, request.role, now)
+        QuantumSelfPayNetwork.requireSimulation(observation, now)
         tokenObservation?.requireFresh(now)
         check(now in 1 until expiresAt) { "Authorization expired" }
     }
