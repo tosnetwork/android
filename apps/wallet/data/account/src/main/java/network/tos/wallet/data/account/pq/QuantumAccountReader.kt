@@ -44,6 +44,9 @@ class QuantumAccountReader(
     internal fun observePayment(id: UUID, identity: TosQuantumSelfPayIdentity, intent: QuantumPaymentIntent): Observation =
         observe(id, identity, QuantumSelfPayFeeReserve.configIndices(intent.recipient.workchainId))
 
+    internal fun observeRecoveryControl(id: UUID, identity: TosQuantumSelfPayIdentity): Observation =
+        observe(id, identity, intArrayOf(8, 18, 19, 21, 25))
+
     internal fun observe(id: UUID, identity: TosQuantumSelfPayIdentity, configIndices: IntArray = intArrayOf(19)): Observation {
         QuantumRecoveryRecord.findIdentity(context, identity)?.let { recovery ->
             require(recovery.id == id) { "Recovery enrollment identifier mismatch" }

@@ -3,6 +3,9 @@ package network.tos.wallet.data.account.pq
 import java.math.BigInteger
 import network.tos.blockchain.ton.contract.QuantumAuthRole
 import network.tos.blockchain.ton.contract.QuantumPaymentIntent
+import network.tos.blockchain.ton.contract.QuantumSelfPayAction
+import network.tos.blockchain.ton.contract.QuantumSelfPayState
+import network.tos.blockchain.ton.contract.TosQuantumSelfPayRequest
 import network.tos.blockchain.ton.contract.QuantumSelfPayAuthority
 import network.tos.blockchain.ton.contract.SelfPayContract
 import network.tos.blockchain.ton.contract.TosQuantumSelfPayWallet
@@ -108,6 +111,40 @@ class QuantumSelfPayFeeReserveTest {
             assertEquals(9.toBigInteger(), observed.storageDebt)
             assertEquals(99L, observed.lastPaid)
             assertEquals(42.toBigInteger(), observed.balance)
+        }
+    }
+
+    @Test fun controlsNeedOnlyImportGasAndStorageForTheRealRescueRequest() {
+        for (contract in SelfPayContract.entries) {
+            val authority = QuantumSelfPayAuthority(1, ByteArray(32), ByteArray(contract.keySize), ByteArray(32), contract = contract)
+            val wallet = TosQuantumSelfPayWallet(authority)
+            val state = QuantumSelfPayState(authority)
+            val snapshot = QuantumSelfPayAccount.Snapshot(QuantumSelfPayAccount.Status.Active(state),
+                BigInteger.ZERO, 9.toBigInteger(), 99L, usedCells = 3, usedBits = 5)
+            val actions = listOf(QuantumSelfPayAction.LockPrimary to 40, QuantumSelfPayAction.ConfigureRequired to 34)
+            for ((action, payloadBits) in actions) {
+                val control = TosQuantumSelfPayRequest(wallet.address, state, QuantumAuthRole.RESCUE, 105, action, 99)
+                val import = 5L + 1_600 + 1_019 + payloadBits + 8 * 7_856 + 2 + 2 + 62
+                val needed = (import + 11 + 10).toBigInteger()
+                val used = mutableSetOf<Int>()
+                fun check(balance: BigInteger) = QuantumSelfPayFeeReserve.requireControlAffordable(
+                    snapshot.copy(balance = balance), 105, control.request
+                ) { used.add(it); prices.getValue(it) }
+                check(needed)
+                assertEquals(setOf(18, 21, 25), used)
+                val error = assertThrows(IllegalStateException::class.java) { check(needed - BigInteger.ONE) }
+                assertEquals("Insufficient balance for recovery control fees", error.message)
+            }
+        }
+    }
+
+    @Test fun nestedGasFlatPrefixIsRefused() {
+        val invalid = buildCell {
+            storeUInt(0xd1, 8); storeUInt(2, 64); storeUInt(3, 64); storeBits(gas.bits)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            checkBalance(Long.MAX_VALUE, SelfPayContract.V1, QuantumAuthRole.PRIMARY, false, intent(),
+                config = (prices + (21 to invalid))::getValue)
         }
     }
 

@@ -23,14 +23,27 @@ internal object QuantumSelfPayFeeReserve {
                           stateInit: Cell?, intent: QuantumPaymentIntent, contract: SelfPayContract,
                           role: QuantumAuthRole, config: (Int) -> Cell) {
         val signatureBytes = if (role == QuantumAuthRole.PRIMARY) contract.signatureSize else role.signatureSize
-        val signed = treeSize(listOfNotNull(request, stateInit))
-        val payment = treeSize(listOf(intent.message()))
         val import = forwardPrices(config(25))
+        val senderFee = senderFee(account, deadline, request, stateInit, signatureBytes, import, config)
+        val payment = treeSize(listOf(intent.message()))
         val outbound = if (intent.recipient.workchainId == -1) forwardPrices(config(24)) else import
+        if (account.balance < intent.amount + senderFee + outbound.fee(payment.bits, payment.cells)) {
+            throw QuantumInsufficientBalanceException()
+        }
+    }
+
+    fun requireControlAffordable(account: QuantumSelfPayAccount.Snapshot, deadline: Long, request: Cell,
+                                 config: (Int) -> Cell) {
+        val needed = senderFee(account, deadline, request, null, QuantumAuthRole.RESCUE.signatureSize,
+            forwardPrices(config(25)), config)
+        check(account.balance >= needed) { "Insufficient balance for recovery control fees" }
+    }
+
+    private fun senderFee(account: QuantumSelfPayAccount.Snapshot, deadline: Long, request: Cell,
+                          stateInit: Cell?, signatureBytes: Int, import: Forward, config: (Int) -> Cell): BigInteger {
+        val signed = treeSize(listOfNotNull(request, stateInit))
         val importFee = import.fee(signed.bits + 8L * signatureBytes, signed.cells + (signatureBytes + 126) / 127)
-        val outboundFee = outbound.fee(payment.bits, payment.cells)
-        val total = intent.amount + importFee + outboundFee + gasFee(config(21)) + storageFee(config(18), account, deadline)
-        if (account.balance < total) throw QuantumInsufficientBalanceException()
+        return importFee + gasFee(config(21)) + storageFee(config(18), account, deadline)
     }
 
     private fun Cell.ordinarySlice() = beginParse().also {
@@ -80,7 +93,7 @@ internal object QuantumSelfPayFeeReserve {
         var flatLimit = BigInteger.ZERO
         var flatPrice = BigInteger.ZERO
         var tag = s.loadUInt(8).toInt()
-        while (tag == 0xd1) {
+        if (tag == 0xd1) {
             flatLimit = s.loadUInt(64)
             flatPrice = s.loadUInt(64)
             tag = s.loadUInt(8).toInt()

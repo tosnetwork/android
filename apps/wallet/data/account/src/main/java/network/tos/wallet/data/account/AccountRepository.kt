@@ -1620,7 +1620,7 @@ class AccountRepository(
         }
         require(recovery.id.toString() == wallet.id)
         val reader = QuantumAccountReader(context, QuantumProofHttpTransport(quantumPaymentEndpoint(), quantumHttpClient))
-        val observed = reader.observe(UUID.fromString(wallet.id), identity, intArrayOf(8, 19))
+        val observed = reader.observeRecoveryControl(UUID.fromString(wallet.id), identity)
         network.tos.wallet.data.account.pq.QuantumPreparedRecoveryControl(observed, kind, System.currentTimeMillis() / 1000, 120)
     }
 
@@ -1670,7 +1670,7 @@ class AccountRepository(
             val record = checkNotNull(QuantumRecoveryRecord.findIdentity(context, plan.identity))
             check(record.id == plan.walletId && sameProfile(record.profile, plan.profile))
             val reader = QuantumAccountReader(context, QuantumProofHttpTransport(quantumPaymentEndpoint(), quantumHttpClient))
-            val fresh = reader.observe(plan.walletId, plan.identity, intArrayOf(8, 19))
+            val fresh = reader.observeRecoveryControl(plan.walletId, plan.identity)
             val now = System.currentTimeMillis() / 1000
             plan.requireRevalidated(fresh, now)
             val state = (network.tos.wallet.data.account.pq.QuantumSelfPayAccount.bind(plan.identity, fresh.proof, now, 300)
