@@ -7,6 +7,10 @@ package network.tos.security.pq
 object QuantumProofNative {
     init { System.loadLibrary("tosproofverify") }
 
+    fun supportsSelfPaySimulation(globalVersion: Long, walletVersion: Int): Boolean =
+        globalVersion in 0..0xffffffffL && walletVersion > 0 &&
+            QuantumSimulationNative.nativeSupportsSelfPaySimulation(globalVersion, walletVersion)
+
     class Result internal constructor(val verifiedJson: ByteArray, val nextState: ByteArray)
 
     fun verify(anchor: ByteArray, request: ByteArray, priorState: ByteArray, localNow: Long,
