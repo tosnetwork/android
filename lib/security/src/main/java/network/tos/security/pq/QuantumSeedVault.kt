@@ -115,7 +115,7 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
 
     /** Original native 24-word creation only; imported/rotated roles retain their own stored provenance.
      * Caller authenticates and proves this birth/profile/current authority before and after export.
-     * Only ciphertext leaves the vault. Both roles must exist in authenticated original 0/0 custody. */
+     * Only ciphertext leaves the vault. Each exported role must still match its authenticated original custody. */
     fun encryptedCreationBackup(id: String, wrappingKey: SecretKey, birth: TosQuantumSelfPayIdentity,
                                 authority: QuantumSelfPayAuthority, rootHash: ByteArray, fileHash: ByteArray,
                                 words: List<String>, password: CharArray): ByteArray = synchronized(writerLock) {
@@ -132,10 +132,14 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
             try {
                 for (role in QuantumRole.entries) {
                     val key = if (role == QuantumRole.PRIMARY) authority.primaryKey else authority.rescueKey
+                    val original = birth.wallet.initialAuthority
+                    val birthKey = if (role == QuantumRole.PRIMARY) original.primaryKey else original.rescueKey
+                    if (!MessageDigest.isEqual(key, birthKey)) continue
                     roles += QuantumBackupPayload.Role(role.id, birth.wallet.walletId, 0, ByteArray(role.seedSize),
                         MessageDigest.getInstance("SHA-256").digest(key), 2, indices.copyOf(), byteArrayOf(), byteArrayOf())
                 }
             } finally { indices.fill(0) }
+            require(roles.isNotEmpty()) { "No original custody role matches the current authority" }
             templateBytes = QuantumBackupPayload.encodeUnverified(authority.globalId, rootHash, fileHash,
                 authority.namespace, birth.toBoc(), BagOfCells(authority.cell).toByteArray(), roles)
             QuantumBackupPayload.parseUnverified(templateBytes).use { template ->
