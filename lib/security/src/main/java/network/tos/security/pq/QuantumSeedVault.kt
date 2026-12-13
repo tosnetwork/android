@@ -134,7 +134,10 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
                     val key = if (role == QuantumRole.PRIMARY) authority.primaryKey else authority.rescueKey
                     val original = birth.wallet.initialAuthority
                     val birthKey = if (role == QuantumRole.PRIMARY) original.primaryKey else original.rescueKey
-                    if (!MessageDigest.isEqual(key, birthKey)) continue
+                    if (!MessageDigest.isEqual(key, birthKey)) {
+                        require(original.contract != SelfPayContract.V1) { "V1 creation backup requires both original keys" }
+                        continue
+                    }
                     roles += QuantumBackupPayload.Role(role.id, birth.wallet.walletId, 0, ByteArray(role.seedSize),
                         MessageDigest.getInstance("SHA-256").digest(key), 2, indices.copyOf(), byteArrayOf(), byteArrayOf())
                 }
