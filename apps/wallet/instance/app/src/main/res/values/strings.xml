@@ -32,6 +32,7 @@
     <string name="quantum_root_hash">Zerostate root hash</string>
     <string name="quantum_file_hash">Zerostate file hash</string>
     <string name="quantum_network_invalid">Enter a signed 32-bit network ID and two nonzero 64-digit hexadecimal hashes. Configuration must be saved successfully.</string>
+    <string name="quantum_payment_use_rescue">Sign this payment with the RESCUE key</string>
     <string name="quantum_choose_primary">Choose the PRIMARY signing algorithm</string>
     <string name="quantum_primary_44">ML-DSA-44 · V1 · v16 and later · lowest signing cost</string>
     <string name="quantum_primary_65">ML-DSA-65 · V3 · v17 and later · requires 26,000 gas credit</string>

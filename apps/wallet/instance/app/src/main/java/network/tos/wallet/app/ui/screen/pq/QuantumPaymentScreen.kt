@@ -16,6 +16,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import network.tos.blockchain.ton.TonAddressTags
+import network.tos.blockchain.ton.contract.QuantumAuthRole
+import network.tos.blockchain.ton.contract.SelfPayContract
 import network.tos.blockchain.ton.contract.QuantumPaymentIntent
 import network.tos.wallet.app.R
 import network.tos.wallet.app.BuildConfig
@@ -46,6 +48,7 @@ class QuantumPaymentScreen(wallet: WalletEntity) : WalletContextScreen(R.layout.
     private lateinit var amount: EditText
     private lateinit var attachment: EditText
     private lateinit var comment: EditText
+    private lateinit var rescue: CheckBox
     private lateinit var bounce: CheckBox
     private lateinit var status: TextView
     private lateinit var details: TextView
@@ -100,6 +103,13 @@ class QuantumPaymentScreen(wallet: WalletEntity) : WalletContextScreen(R.layout.
         }
         bounce = CheckBox(requireContext()).apply { text = "Bounce if the recipient cannot accept"; contentDescription = "quantum.payment.bounce" }
         layout.addView(bounce)
+        rescue = CheckBox(requireContext()).apply {
+            text = getString(R.string.quantum_payment_use_rescue)
+            contentDescription = "quantum.payment.useRescue"
+            visibility = if (wallet.quantumIdentity?.wallet?.initialAuthority?.contract in
+                setOf(SelfPayContract.V2, SelfPayContract.V3)) View.VISIBLE else View.GONE
+        }
+        layout.addView(rescue)
         status = label("Loading pending payment…", "quantum.payment.status")
         details = label("", "quantum.payment.details")
         review = button("Review payment", "quantum.payment.review") { prepare() }
@@ -198,7 +208,8 @@ class QuantumPaymentScreen(wallet: WalletEntity) : WalletContextScreen(R.layout.
             intent.tokenTransfer?.let { attachment.setText(tosInput(it.attachedTos)) }
             comment.setText(intent.comment)
             bounce.isChecked = intent.bounce
-            details.text = summary(intent) + "\nAuthorization: ${stored.id}\nStatus: ${stored.phase.name.lowercase()}\nOriginal authorization deadline: ${time(stored.deadline)}"
+            rescue.isChecked = stored.role == QuantumAuthRole.RESCUE
+            details.text = summary(intent) + "\nSigning role: ${stored.role.name}\nAuthorization: ${stored.id}\nStatus: ${stored.phase.name.lowercase()}\nOriginal authorization deadline: ${time(stored.deadline)}"
             status.text = if (recovering) "Ending this authorization was interrupted. Verify its original expiry to finish safely; no new payment can be signed yet."
                 else if (stored.signedBOC == null) "Signing may have been interrupted. This authorization remains reserved."
                 else "Payment outcome is unverified. Verify the original message; a relay response is not a receipt."
@@ -269,8 +280,13 @@ class QuantumPaymentScreen(wallet: WalletEntity) : WalletContextScreen(R.layout.
     }
 
     private suspend fun prepareIntent(intent: QuantumPaymentIntent) {
+        val role = if (rescue.isChecked) QuantumAuthRole.RESCUE else QuantumAuthRole.PRIMARY
         val result = try {
-            accounts.prepareQuantumPayment(wallet, intent)
+            accounts.prepareQuantumPayment(wallet, intent, role)
+        } catch (admission: QuantumNetworkAdmissionException) {
+            currentCoroutineContext().ensureActive()
+            status.text = admission.message
+            return
         } catch (_: QuantumInsufficientBalanceException) {
             currentCoroutineContext().ensureActive()
             status.text = if (intent.tokenTransfer != null) "Insufficient TOS for this attachment before sender fees. Fund TOS or review a smaller attachment."
@@ -279,7 +295,7 @@ class QuantumPaymentScreen(wallet: WalletEntity) : WalletContextScreen(R.layout.
         }
         currentCoroutineContext().ensureActive()
         prepared = result
-        details.text = summary(intent) + "\nOriginal authorization deadline: ${time(result.expiresAt)}" +
+        details.text = summary(intent) + "\nSigning role: ${role.name}\nOriginal authorization deadline: ${time(result.expiresAt)}" +
             if (prepared!!.requiresDeployment) "\nThe first payment also deploys this wallet using its balance." else ""
         status.text = if (intent.tokenTransfer != null) "Review the Token master, recipient, amount, raw units and attached TOS. Token execution uses the attachment; unused TOS may return separately. Signing and estimation do not broadcast."
             else "Review the exact recipient, amount, bounce setting and comment. Signing and estimation do not broadcast."
@@ -301,10 +317,11 @@ class QuantumPaymentScreen(wallet: WalletEntity) : WalletContextScreen(R.layout.
         }
     }
     private fun showQuote(value: QuantumPaymentQuote) {
-        val deadline = checkNotNull(pending).deadline
+        val entry = checkNotNull(pending)
+        val deadline = entry.deadline
         val fees = if (value.intent.tokenTransfer != null) "\nSender wallet fee estimate: ${format(value.estimatedFee)}\nInitial TOS debit including attachment: ${format(value.estimatedDebit)}\nTOS balance after sender execution: ${format(value.estimatedBalance)}"
             else "\nEstimated fee: ${format(value.estimatedFee)}\nEstimated total debit: ${format(value.estimatedDebit)}\nEstimated remaining balance: ${format(value.estimatedBalance)}"
-        details.text = summary(value.intent) + fees + "\nFee quote expires: ${time(value.expiresAt)}\nOriginal authorization deadline: ${time(deadline)}"
+        details.text = summary(value.intent) + "\nSigning role: ${entry.role.name}" + fees + "\nFee quote expires: ${time(value.expiresAt)}\nOriginal authorization deadline: ${time(deadline)}"
         status.text = "Estimated fees can change. Confirm this displayed estimate to broadcast the exact signed message."
     }
     private fun send() {
@@ -395,7 +412,7 @@ class QuantumPaymentScreen(wallet: WalletEntity) : WalletContextScreen(R.layout.
         details.text = ""; status.text = "Enter a new payment and review it explicitly."
         render()
     }
-    private fun clearIntent() { recipient.setText(""); amount.setText(""); attachment.setText("0.1"); comment.setText(""); bounce.isChecked = false }
+    private fun clearIntent() { rescue.isChecked = false; recipient.setText(""); amount.setText(""); attachment.setText("0.1"); comment.setText(""); bounce.isChecked = false }
     private fun showLocalHistory() = run("Loading saved local authorization records…") {
         localHistory.text = historyText(accounts.quantumLocalPaymentHistory(wallet))
         status.text = "These are saved local records. They do not re-authenticate the current chain or prove recipient credit."
@@ -435,6 +452,7 @@ class QuantumPaymentScreen(wallet: WalletEntity) : WalletContextScreen(R.layout.
         comment.visibility = if (tokenMode) View.GONE else View.VISIBLE
         bounce.visibility = if (tokenMode) View.GONE else View.VISIBLE
         for (field in listOf(recipient, amount, attachment, comment)) field.isEnabled = editing && depositIntent == null
+        rescue.isEnabled = editing
         bounce.isEnabled = editing && !tokenMode && depositIntent == null
         review.isEnabled = editing
         sign.isEnabled = idle && wallet.isQuantumSelfPayAvailable && prepared != null && pending == null
