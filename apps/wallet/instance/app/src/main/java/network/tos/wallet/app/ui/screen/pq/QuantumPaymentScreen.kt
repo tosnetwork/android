@@ -289,8 +289,8 @@ class QuantumPaymentScreen(wallet: WalletEntity) : WalletContextScreen(R.layout.
             return
         } catch (_: QuantumInsufficientBalanceException) {
             currentCoroutineContext().ensureActive()
-            status.text = if (intent.tokenTransfer != null) "Insufficient TOS for this attachment before sender fees. Fund TOS or review a smaller attachment."
-                else "Insufficient balance for this amount before network fees. Enter a smaller amount and review again."
+            status.text = if (intent.tokenTransfer != null) "Insufficient TOS to cover the attachment and sender fees. Fund TOS or review a smaller attachment."
+                else "Insufficient TOS to cover the payment and network fees. Enter a smaller amount and review again."
             return
         }
         currentCoroutineContext().ensureActive()
