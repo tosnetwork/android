@@ -7,7 +7,7 @@ import java.math.BigInteger
 import java.util.UUID
 
 class QuantumInsufficientBalanceException internal constructor() :
-    IllegalStateException("Insufficient value before fees")
+    IllegalStateException("Insufficient balance for the payment and its fees")
 
 /** A proof-bound unsigned payment; no custody access or broadcast permission. */
 class QuantumPreparedPayment internal constructor(
@@ -21,7 +21,7 @@ class QuantumPreparedPayment internal constructor(
     internal val anchorBytes = profile.anchor()
     internal val walletId: UUID = observation.id
     private val network: QuantumSelfPayNetwork
-    val observedBalance: BigInteger = observation.snapshot.balance
+    val observedBalance: BigInteger
     var requiresDeployment: Boolean
         private set
     val expiresAt: Long
@@ -34,7 +34,9 @@ class QuantumPreparedPayment internal constructor(
         QuantumSelfPayGas.requirePayment(observation, role, now)
         network = QuantumSelfPayNetwork.bind(observation.network, profile.globalId, now, 300, identity.wallet.initialAuthority.contract)
         observation.requireFresh(now); network.requireSameCheckpoint(observation.proof, now)
-        val state = when (val status = observation.snapshot.status) {
+        val snapshot = QuantumSelfPayAccount.bind(identity, observation.proof, now, 300).snapshot(now)
+        observedBalance = snapshot.balance
+        val state = when (val status = snapshot.status) {
             is QuantumSelfPayAccount.Status.Active -> { requiresDeployment = false; status.state }
             QuantumSelfPayAccount.Status.Absent, QuantumSelfPayAccount.Status.Uninitialized -> {
                 requiresDeployment = true; QuantumSelfPayState.parse(identity.wallet.initialData)
@@ -56,7 +58,12 @@ class QuantumPreparedPayment internal constructor(
             QuantumSelfPayAction.Execute(intent.actions()), time,
             BagOfCells(observation.network.provenConfigParam(48)).roots.single())
         signingPublicKey = if (role == QuantumAuthRole.PRIMARY) state.authority.primaryKey else state.authority.rescueKey
-        if (original != null) {
+        if (original == null) {
+            QuantumSelfPayFeeReserve.requireAffordable(snapshot, expiresAt, request.request,
+                identity.wallet.stateInit.takeIf { requiresDeployment }, intent, state.authority.contract, role) { index ->
+                BagOfCells(observation.network.provenConfigParam(index)).roots.single()
+            }
+        } else {
             check(original.phase == QuantumPaymentOutbox.Phase.SIGNED)
             check(original.identity == identity && sameProfile(original.profile, profile) && original.intent == intent)
             check(original.requestHash.contentEquals(request.digest)) { "Original authorization state changed" }

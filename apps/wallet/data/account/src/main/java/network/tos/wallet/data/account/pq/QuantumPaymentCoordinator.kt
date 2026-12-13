@@ -79,7 +79,7 @@ class QuantumPaymentCoordinator internal constructor(
     suspend fun prepare(id: UUID, identity: TosQuantumSelfPayIdentity, intent: QuantumPaymentIntent, ttl: Long = 120, role: network.tos.blockchain.ton.contract.QuantumAuthRole = network.tos.blockchain.ton.contract.QuantumAuthRole.PRIMARY): QuantumPreparedPayment = perform(identity) { job ->
         require(ttl in 1..3600)
         val reader = QuantumAccountReader(context, relay(job), now)
-        val observation = reader.observe(id, identity, intArrayOf(8, 19, 21, 48))
+        val observation = reader.observePayment(id, identity, intent)
         val token = tokenProof(reader, observation, intent)
         job.check(); QuantumPreparedPayment(observation, intent, now(), ttl, tokenObservation = token, role = role)
     }

@@ -1,6 +1,7 @@
 package network.tos.wallet.data.account.pq
 
 import network.tos.security.privacy.PrivacyNative
+import network.tos.blockchain.ton.contract.QuantumPaymentIntent
 import network.tos.blockchain.ton.contract.SelfPayContract
 import network.tos.blockchain.ton.contract.TosQuantumAccountState
 
@@ -39,6 +40,9 @@ class QuantumAccountReader(
     }
 
     fun read(id: UUID, identity: TosQuantumSelfPayIdentity): QuantumSelfPayAccount.Snapshot = observe(id, identity).snapshot
+
+    internal fun observePayment(id: UUID, identity: TosQuantumSelfPayIdentity, intent: QuantumPaymentIntent): Observation =
+        observe(id, identity, QuantumSelfPayFeeReserve.configIndices(intent.recipient.workchainId))
 
     internal fun observe(id: UUID, identity: TosQuantumSelfPayIdentity, configIndices: IntArray = intArrayOf(19)): Observation {
         QuantumRecoveryRecord.findIdentity(context, identity)?.let { recovery ->
