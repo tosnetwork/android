@@ -1653,18 +1653,26 @@ class QuantumCreationUiTest {
 
     @Test fun publicPhraseRestoresTheSelectedContractAtItsTosctlAddress() {
         // Public cross-platform fixture, global ID 42, namespace 0x42 repeated 32 times.
-        val (algorithm, address) = when (InstrumentationRegistry.getArguments().getString("quantumWalletVersion")) {
-            "1" -> "ML-DSA-44" to "0:5376c8465ebe31309687e72a7f8e3abdd5e1092ae9943dabd920c233da08f449"
-            "2" -> "ML-DSA-87" to "0:ceaa897adfa9658c29c8bd3e9d08dc9edde78a8d1bc74a72c3440a4c34f73627"
-            "3" -> "ML-DSA-65" to "0:df60764f12b2cc96b276f7bda0781eba5e09cba83f372d6535c8f05e42eddb27"
-            else -> error("Expected quantumWalletVersion 1, 2 or 3")
+        val args = InstrumentationRegistry.getArguments()
+        val version = requireNotNull(args.getString("quantumWalletVersion")).toInt()
+        val algorithm = when (version) {
+            1 -> "ML-DSA-44"
+            2 -> "ML-DSA-87"
+            3 -> "ML-DSA-65"
+            else -> error("Unsupported fixture contract")
         }
+        val id = args.getString("quantumSubwalletId", "0").toLong()
+        val vectors = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("december/subwallet-addresses.json").bufferedReader().use { org.json.JSONObject(it.readText()) }
+        val address = vectors.getJSONObject(id.toString()).getString(version.toString())
         val words = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall".split(" ")
-        val record = restoreFromPhrase(words, algorithm)
+        val record = restoreFromPhrase(words, algorithm, id, address)
         assertEquals(org.ton.block.AddrStd.parse(address), record.identity.address)
     }
 
-    private fun restoreFromPhrase(words: List<String>, algorithm: String): QuantumCreationRecord {
+    private fun restoreFromPhrase(
+        words: List<String>, algorithm: String, id: Long = 0, expectedAddress: String? = null
+    ): QuantumCreationRecord {
         coldRecovery = true
         assertTrue(runBlocking { repository.getWallets() }.isEmpty())
         assertFalse(runBlocking { GlobalContext.get().get<PasscodeManager>().hasPinCode() })
@@ -1686,6 +1694,13 @@ class QuantumCreationUiTest {
         assertTrue(device.hasObject(By.textContains(profile.fileHash)))
         val confirmNetwork = checkNotNull(device.findObject(By.res("android", "button1")))
         assertTrue(confirmNetwork.text.equals("Use this network", ignoreCase = true))
+        val idField = resource("quantum_restore_wallet_id")
+        assertEquals("0", idField.text)
+        idField.text = "4294967296"
+        assertFalse(confirmNetwork.isEnabled)
+        idField.text = id.toString()
+        expectedAddress?.let { resource("quantum_restore_expected_address").text = it }
+        assertTrue(confirmNetwork.isEnabled)
         confirmNetwork.click()
         assertTrue(device.wait(Until.hasObject(By.text("Create passcode")), 30000)); pin()
         assertTrue(device.wait(Until.hasObject(By.text("Re-enter passcode")), 15000)); pin()
