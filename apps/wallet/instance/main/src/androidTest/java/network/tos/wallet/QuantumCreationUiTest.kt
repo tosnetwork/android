@@ -1714,7 +1714,7 @@ class QuantumCreationUiTest {
         val record = QuantumCreationRecord.decode(File(context.noBackupFilesDir, "quantum-creation/${wallet.id}.json").readBytes())
         assertEquals(wallet.quantumIdentity, record.identity)
         val authority = record.identity.wallet.initialAuthority
-        val binding = QuantumSeedVault.Context(authority.namespace, authority.globalId, 0, 0, authority.contract)
+        val binding = QuantumSeedVault.Context(authority.namespace, authority.globalId, record.identity.wallet.walletId, 0, authority.contract)
         val vault = QuantumSeedVault(Security.pref(context, "_network_tos_quantum_creation_key_", "quantum_creation_custody", requireUnlockedDevice = true))
         val key = QuantumDeviceKey.get(false)
         assertArrayEquals(authority.primaryKey, vault.publicKey(wallet.id, QuantumRole.PRIMARY, binding, key))
