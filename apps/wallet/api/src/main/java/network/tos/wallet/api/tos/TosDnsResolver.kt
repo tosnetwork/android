@@ -191,7 +191,7 @@ class TosDnsResolver(private val source: TosSource) {
         val resolved = parseRecordAddress(finalRecord, SMC_ADDRESS_TAG, allowCapability = true)
         require(path.size >= 3) { "DNS path lacks canonical Domain Item" }
         val label = name.substringBeforeLast('.').substringAfterLast('.')
-        val deadline = verifyItem(path[2], path[1], label, checkpoint!!, consensus.seqno, testnet, now)
+        val deadline = verifyItem(path[2], path[1], label, checkpoint!!, consensus.seqno, testnet, maxOf(now, consensus.blockUtime))
         return TosDnsEvidence(name, resolved, checkpoint!!, path, deadline)
     }
 
@@ -334,10 +334,10 @@ class TosDnsResolver(private val source: TosSource) {
 
         fun canonicalName(input: String): String {
             require(input == input.trim() && !input.endsWith('.')) { "invalid DNS name" }
+            require(input.all { it.code in 0x21..0x7e && it != '/' && it != ':' }) { "invalid DNS name character" }
             val lowered = input.lowercase(Locale.ROOT)
             val labels = lowered.split('.')
             require(labels.size >= 2 && labels.last() == "tos" && labels.none { it.isEmpty() }) { "not a .tos name" }
-            require(lowered.all { it.code in 0x21..0x7e }) { "DNS name must be ASCII" }
             require(labels.all { it.length <= 126 } && encodeName(lowered).size <= 127) { "DNS name is too long" }
             return lowered
         }

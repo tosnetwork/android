@@ -649,11 +649,8 @@ class API(
     ): List<NftItem>? {
         // TOS (W4): enumerate state-verified items from the in-node wc=0 index,
         // then resolve ownership and TEP-64 metadata from the same node.
-        val nftAddresses = withRetry { tos.getAccountNftItems(address, testnet) } ?: emptyList()
-        return nftAddresses.take(limit).mapNotNull { nftAddress ->
-            val data = withRetry { tos.getNftItemData(nftAddress, testnet) } ?: return@mapNotNull null
-            nftItemFromNode(nftAddress, data, testnet)
-        }
+        val items = tos.getAccountNftData(address, testnet, limit) ?: return null
+        return items.map { nftItemFromNode(it.nftItem, it, testnet) }
     }
 
     private fun nftItemFromNode(

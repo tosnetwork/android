@@ -68,7 +68,7 @@ class TosRpcClient(
                 throw TosRpcException(json.optInt("code", -32603), err.toString())
             }
         }
-        return json.opt("result") ?: JSONObject()
+        return json.opt("result") ?: throw TosRpcException(-32603, "Missing result from $method")
     }
 
     /** Bounded discovery/metadata only. The returned object is not a balance proof. */
@@ -141,7 +141,8 @@ class TosRpcClient(
     fun callArray(method: String, params: JSONObject = JSONObject(), testnet: Boolean = false): JSONArray {
         return when (val result = callRaw(method, params, testnet)) {
             is JSONArray -> result
-            is JSONObject -> result.optJSONArray("transactions") ?: JSONArray()
+            is JSONObject -> result.optJSONArray("transactions")
+                ?: throw TosRpcException(-32603, "Missing transactions array from $method")
             else -> throw TosRpcException(-32603, "Expected array result from $method")
         }
     }
