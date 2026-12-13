@@ -366,7 +366,15 @@ class InitViewModel(
 
     suspend fun revealNewWalletRecoveryPhrase(context: Context): List<String>? {
         if (type != InitArgs.Type.New) return null
-        if (newWalletRecoveryProfile() == null) return null
+        val profile = newWalletRecoveryProfile() ?: return null
+        val pendingId = savedState.quantumCreationId
+        withContext(Dispatchers.IO) {
+            accountRepository.preflightQuantumNetwork(
+                creationId = pendingId,
+                confirmedProfile = profile.takeIf { pendingId == null },
+                contract = creationContract
+            )
+        }
         if (hadPinAtFlowStart && !recoveryPhraseAuthorized) {
             if (!passcodeManager.confirmation(context, context.getString(Localization.app_name))) return null
             recoveryPhraseAuthorized = true
@@ -445,9 +453,9 @@ class InitViewModel(
         return true
     }
 
-    suspend fun preflightQuantumRecovery(profile: QuantumNetworkProfile) {
+    suspend fun preflightQuantumRecovery(profile: QuantumNetworkProfile, contract: SelfPayContract) {
         withContext(Dispatchers.IO) {
-            accountRepository.preflightQuantumNetwork(confirmedProfile = profile)
+            accountRepository.preflightQuantumNetwork(confirmedProfile = profile, contract = contract)
         }
     }
 

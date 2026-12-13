@@ -60,6 +60,7 @@ class QuantumRecoveryPhraseScreen : BaseFragment(R.layout.fragment_init_quantum_
         }
         button.setOnClickListener {
             if (!revealed) {
+                algorithmButton.isEnabled = false
                 button.isEnabled = false
                 viewLifecycleOwner.lifecycleScope.launch {
                     try {
@@ -76,7 +77,10 @@ class QuantumRecoveryPhraseScreen : BaseFragment(R.layout.fragment_init_quantum_
                         android.widget.Toast.makeText(requireContext(),
                             R.string.quantum_backup_phrase_unlock_failed, android.widget.Toast.LENGTH_LONG).show()
                     } finally {
-                        if (isAdded) button.isEnabled = profileAvailable
+                        if (isAdded) {
+                            button.isEnabled = profileAvailable
+                            algorithmButton.isEnabled = !revealed
+                        }
                     }
                 }
             } else {

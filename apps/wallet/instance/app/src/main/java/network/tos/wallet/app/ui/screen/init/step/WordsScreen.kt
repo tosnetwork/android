@@ -273,7 +273,7 @@ class WordsScreen: BaseFragment(R.layout.fragment_init_words) {
                         if (TonMnemonic.isValidTONKeychain(words)) {
                             navigation?.toast(Localization.multi_account_secret_wrong)
                         } else {
-                            initViewModel.preflightQuantumRecovery(profile)
+                            initViewModel.preflightQuantumRecovery(profile, contract)
                             if (!initViewModel.setQuantumMnemonic(words, profile, contract)) {
                                 navigation?.toast(Localization.incorrect_phrase)
                             } else {
