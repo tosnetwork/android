@@ -114,6 +114,15 @@ class QuantumCreationUiTest {
         })
         assertTrue(device.wait(Until.hasObject(By.text("Create new wallet")), 15000))
     }
+    private fun chooseV1QuantumRecovery() {
+        click("Restore Quantum Wallet")
+        assertTrue(device.wait(Until.hasObject(By.text("Choose the PRIMARY signing algorithm")), 15000))
+        for (algorithm in listOf("ML-DSA-44", "ML-DSA-65", "ML-DSA-87")) {
+            assertTrue(device.hasObject(By.textStartsWith(algorithm)))
+        }
+        checkNotNull(device.findObject(By.textStartsWith("ML-DSA-44"))).click()
+    }
+
     private fun click(text: String) { checkNotNull(device.wait(Until.findObject(By.text(text)), 15000)) { "Missing $text" }.click() }
     private fun pin() {
         val pad = By.res(context.packageName, "num_pad")
@@ -288,6 +297,20 @@ class QuantumCreationUiTest {
         if (!reachedPin) runBlocking { repository.preflightQuantumNetwork() }
         assertTrue("Creation did not reach PIN after successful network preflight", reachedPin); pin()
         assertTrue(device.wait(Until.hasObject(By.text("Re-enter passcode")), 15000)); pin()
+        val version = args.getString("quantumWalletVersion", "1").toInt()
+        val selectedAlgorithm = when (version) {
+            1 -> "ML-DSA-44"
+            2 -> "ML-DSA-87"
+            3 -> "ML-DSA-65"
+            else -> error("Unsupported test wallet version")
+        }
+        val selector = resource("select_primary_algorithm")
+        assertTrue(selector.text.startsWith("ML-DSA-44"))
+        if (version != 1) {
+            selector.click()
+            checkNotNull(device.wait(Until.findObject(By.textStartsWith(selectedAlgorithm)), 15000)).click()
+            assertTrue(selector.text.startsWith(selectedAlgorithm))
+        }
         confirmDisplayedQuantumBackup()
         resource("input_field").text = "Quantum local backup"
         resource("label_button").click(); pin()
@@ -309,7 +332,8 @@ class QuantumCreationUiTest {
         assertEquals(profile.fileHash, record.profile.fileHash)
         assertEquals(wallet.quantumIdentity, record.identity)
         val authority = record.identity.wallet.initialAuthority
-        val binding = QuantumSeedVault.Context(authority.namespace, authority.globalId, 0, 0)
+        assertEquals(version, authority.contract.version)
+        val binding = QuantumSeedVault.Context(authority.namespace, authority.globalId, 0, 0, authority.contract)
         val prefs = Security.pref(context, "_network_tos_quantum_creation_key_", "quantum_creation_custody", requireUnlockedDevice = true)
         val vault = QuantumSeedVault(prefs)
         val key = QuantumDeviceKey.get(false)
@@ -1538,7 +1562,7 @@ class QuantumCreationUiTest {
         }
         openImport()
         resource("word_1").text = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
-        click("Continue"); click("Restore Quantum Wallet")
+        click("Continue"); chooseV1QuantumRecovery()
         assertTrue(device.wait(Until.hasObject(By.text("Confirm recovery network")), 15000))
         assertTrue(device.hasObject(By.textContains(record.profile.rootHash)))
         assertTrue(device.hasObject(By.textContains(record.profile.fileHash)))
@@ -1552,7 +1576,7 @@ class QuantumCreationUiTest {
             try {
                 openImport()
                 resource("word_1").text = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
-                click("Continue"); click("Restore Quantum Wallet")
+                click("Continue"); chooseV1QuantumRecovery()
                 assertTrue(device.wait(Until.hasObject(By.text("Confirm recovery network")), 15000))
                 val change = checkNotNull(device.findObject(By.res("android", "button3")))
                 assertTrue(change.text.equals("Change trusted network", ignoreCase = true)); change.click()
@@ -1560,7 +1584,7 @@ class QuantumCreationUiTest {
                 field.text = wrongValue
                 val save = checkNotNull(device.findObject(By.res("android", "button1")))
                 assertTrue(save.text.equals("Save", ignoreCase = true)); save.click()
-                click("Continue"); click("Restore Quantum Wallet")
+                click("Continue"); chooseV1QuantumRecovery()
                 assertTrue(device.wait(Until.hasObject(By.text("Confirm recovery network")), 15000))
                 assertTrue(device.hasObject(By.textContains(wrongValue)))
                 val useNetwork = checkNotNull(device.findObject(By.res("android", "button1")))
@@ -1639,7 +1663,7 @@ class QuantumCreationUiTest {
         payload.remove("words")
         click("Continue")
         assertTrue(device.wait(Until.hasObject(By.text("Choose wallet format")), 15000))
-        click("Restore Quantum Wallet")
+        chooseV1QuantumRecovery()
         assertTrue(device.wait(Until.hasObject(By.text("Confirm recovery network")), 15000))
         assertTrue(device.hasObject(By.textContains(profile.rootHash)))
         assertTrue(device.hasObject(By.textContains(profile.fileHash)))

@@ -26,6 +26,17 @@ class QuantumRecoveryPhraseScreen : BaseFragment(R.layout.fragment_init_quantum_
         val words = view.findViewById<PhraseWords>(R.id.words)
         val profileView = view.findViewById<TextView>(R.id.network_profile)
         val button = view.findViewById<Button>(R.id.button)
+        val algorithmButton = view.findViewById<Button>(R.id.select_primary_algorithm)
+        if (initViewModel.canChooseCreationContract) {
+            algorithmButton.visibility = View.VISIBLE
+            algorithmButton.setText(initViewModel.creationContract.descriptionResource())
+            algorithmButton.setOnClickListener {
+                chooseSelfPayContract(requireContext()) { contract ->
+                    initViewModel.creationContract = contract
+                    algorithmButton.setText(contract.descriptionResource())
+                }
+            }
+        }
         var revealed = false
         var profileAvailable = false
         button.isEnabled = false

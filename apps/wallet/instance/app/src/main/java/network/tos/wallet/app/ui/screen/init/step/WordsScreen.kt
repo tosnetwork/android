@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.appcompat.app.AlertDialog
 import network.tos.blockchain.TosV1Mnemonic
+import network.tos.blockchain.ton.contract.SelfPayContract
 import androidx.appcompat.widget.LinearLayoutCompat
 import androidx.core.view.updatePadding
 import androidx.core.widget.NestedScrollView
@@ -227,7 +228,7 @@ class WordsScreen: BaseFragment(R.layout.fragment_init_words) {
                     .setItems(options) { _, which ->
                         when (which) {
                             0 -> continueRecovery(words, TosV1Mnemonic.Profile.TOS)
-                            1 -> continueQuantumRecovery(words)
+                            1 -> chooseSelfPayContract(requireContext()) { continueQuantumRecovery(words, it) }
                             2 -> continueRecovery(words, TosV1Mnemonic.Profile.LEGACY)
                         }
                     }.setNegativeButton(android.R.string.cancel, null).show()
@@ -256,7 +257,7 @@ class WordsScreen: BaseFragment(R.layout.fragment_init_words) {
         }
     }
 
-    private fun continueQuantumRecovery(words: List<String>) {
+    private fun continueQuantumRecovery(words: List<String>, contract: SelfPayContract) {
         val profile = runCatching { QuantumNetworkProfile.effective(requireContext()) }.getOrElse {
             navigation?.toast(it.localizedMessage ?: getString(R.string.quantum_network_invalid))
             return
@@ -273,7 +274,7 @@ class WordsScreen: BaseFragment(R.layout.fragment_init_words) {
                             navigation?.toast(Localization.multi_account_secret_wrong)
                         } else {
                             initViewModel.preflightQuantumRecovery(profile)
-                            if (!initViewModel.setQuantumMnemonic(words, profile)) {
+                            if (!initViewModel.setQuantumMnemonic(words, profile, contract)) {
                                 navigation?.toast(Localization.incorrect_phrase)
                             } else {
                                 // The process-local recovery session now owns

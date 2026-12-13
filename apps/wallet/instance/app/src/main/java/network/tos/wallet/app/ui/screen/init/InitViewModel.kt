@@ -8,6 +8,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import network.tos.blockchain.MnemonicHelper
 import network.tos.blockchain.TosV1Mnemonic
+import network.tos.blockchain.ton.contract.SelfPayContract
 import network.tos.blockchain.ton.AndroidSecureRandom
 import network.tos.blockchain.ton.EntropyHelper
 import network.tos.blockchain.ton.TonMnemonic
@@ -147,6 +148,16 @@ class InitViewModel(
     // serialized with activity state. An interrupted recovery can be re-entered.
     private var quantumRecoveryMnemonic: List<String>? = null
     private var quantumRecoveryProfile: QuantumNetworkProfile? = null
+    private var recoveryContract: SelfPayContract? = null
+
+    val canChooseCreationContract: Boolean get() = savedState.quantumCreationId == null
+    var creationContract: SelfPayContract
+        get() = savedState.creationContract
+        set(value) {
+            check(canChooseCreationContract)
+            savedState.creationContract = value
+        }
+
     private var importsQuantumBackup = false
     private var newWalletNetworkProfile: QuantumNetworkProfile? = null
     private var hadPinAtFlowStart = false
@@ -414,12 +425,13 @@ class InitViewModel(
         return false
     }
 
-    suspend fun setQuantumMnemonic(words: List<String>, confirmedProfile: QuantumNetworkProfile): Boolean {
+    suspend fun setQuantumMnemonic(words: List<String>, confirmedProfile: QuantumNetworkProfile, contract: SelfPayContract): Boolean {
         val normalized = TosV1Mnemonic.normalize(words)
         if (normalized.size != 24 || !TosV1Mnemonic.isValid(normalized)) return false
         savedState.mnemonicProfile = TosV1Mnemonic.Profile.TOS
         quantumRecoveryMnemonic = normalized.toList()
         quantumRecoveryProfile = confirmedProfile
+        recoveryContract = contract
         // Remove any phrase retained by an earlier recovery attempt/version.
         savedState.mnemonic = null
         savedState.quantumRecovery = true
@@ -843,7 +855,7 @@ class InitViewModel(
         } else {
             val mnemonic = requireNotNull(generatedMnemonic) { "Wallet entropy is not ready" }
             val profile = requireNotNull(newWalletNetworkProfile) { "Trusted Quantum network profile is unavailable" }
-            accountRepository.addNewWallet(label, mnemonic, profile,
+            accountRepository.addNewWallet(label, mnemonic, profile, contract = creationContract,
                 backupConfirmed = savedState.quantumRecoveryPhraseConfirmed) {
                 savedState.quantumCreationId = it.toString()
             }
@@ -869,7 +881,7 @@ class InitViewModel(
                 )
                 require(TosV1Mnemonic.isValid(mnemonic) && mnemonic.size == 24) { "A valid 24-word native TOS phrase is required" }
                 val label = buildNewLabel(SimpleAccount(version = WalletVersion.QUANTUM_SELF_PAY))
-                val wallet = accountRepository.restoreQuantumWallet(label, mnemonic, profile)
+                val wallet = accountRepository.restoreQuantumWallet(label, mnemonic, profile, contract = requireNotNull(recoveryContract))
                 savedState.quantumCreationId = wallet.id
                 analytics.simpleTrackEvent("wallet_import", hashMapOf("wallet_type" to wallet.version.title))
                 return@withContext listOf(wallet)
