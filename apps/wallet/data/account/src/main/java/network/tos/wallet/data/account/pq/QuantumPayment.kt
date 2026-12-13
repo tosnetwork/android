@@ -20,7 +20,7 @@ class QuantumPreparedPayment internal constructor(
     val profile = observation.profile
     internal val anchorBytes = profile.anchor()
     internal val walletId: UUID = observation.id
-    private val network = QuantumSelfPayNetwork.bind(observation.network, profile.globalId, now, 300, identity.wallet.initialAuthority.contract)
+    private val network: QuantumSelfPayNetwork
     val observedBalance: BigInteger = observation.snapshot.balance
     var requiresDeployment: Boolean
         private set
@@ -31,6 +31,8 @@ class QuantumPreparedPayment internal constructor(
     init {
         require(role == QuantumAuthRole.PRIMARY || identity.wallet.initialAuthority.contract != SelfPayContract.V1)
         require(now in 1..0xffffffffL && ttl in 1..3600)
+        QuantumSelfPayGas.requirePayment(observation, role, now)
+        network = QuantumSelfPayNetwork.bind(observation.network, profile.globalId, now, 300, identity.wallet.initialAuthority.contract)
         observation.requireFresh(now); network.requireSameCheckpoint(observation.proof, now)
         val state = when (val status = observation.snapshot.status) {
             is QuantumSelfPayAccount.Status.Active -> { requiresDeployment = false; status.state }
@@ -53,7 +55,6 @@ class QuantumPreparedPayment internal constructor(
         request = TosQuantumSelfPayRequest(identity.address, state, role, expiresAt,
             QuantumSelfPayAction.Execute(intent.actions()), time,
             BagOfCells(observation.network.provenConfigParam(48)).roots.single())
-        QuantumSelfPayGas.requirePayment(observation, request.role, now)
         signingPublicKey = if (role == QuantumAuthRole.PRIMARY) state.authority.primaryKey else state.authority.rescueKey
         if (original != null) {
             check(original.phase == QuantumPaymentOutbox.Phase.SIGNED)
