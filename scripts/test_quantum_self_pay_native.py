@@ -26,6 +26,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     files = [
         "tos_quantum.c",
+        "mldsa65.c",
+        "mldsa87.c",
         "vendor/mldsa/mldsa_native.c",
         "vendor/slhdsa/slh_dsa.c",
         "vendor/slhdsa/slh_sha2.c",
@@ -126,6 +128,21 @@ def main():
                 assert not verify(role, other, key, digest, signature.raw)
             corrupted = bytes([signature.raw[0] ^ 1]) + signature.raw[1:]
             assert not verify(role, purpose, key, digest, corrupted)
+    lib.tos_quantum_public_key.argtypes = [integer, pointer, size, pointer, size]
+    seed = bytes.fromhex(v["primary_seed"])
+    digest = bytes.fromhex(v["probe"]["digest"])
+    entropy = bytes(range(32))
+    for suite, key_size, sig_size in ((5, 1952, 3309), (6, 2592, 4627)):
+        key = ctypes.create_string_buffer(key_size)
+        signature = ctypes.create_string_buffer(sig_size)
+        assert lib.tos_quantum_public_key(suite, seed, len(seed), key, key_size) == 0
+        assert lib.tos_quantum_sign(suite, 4, seed, 32, entropy, 32, digest, 32, signature, sig_size) == 0
+        assert verify(suite, 4, key.raw, digest, signature.raw)
+        assert not verify(11 - suite, 4, key.raw, digest, signature.raw)
+        assert not verify(suite, 4, key.raw, bytes(32), signature.raw)
+        for purpose in (1, 2, 3, 5, 6, 7):
+            assert not verify(suite, purpose, key.raw, digest, signature.raw)
+            assert lib.tos_quantum_sign(suite, purpose, seed, 32, entropy, 32, digest, 32, signature, sig_size) != 0
     # Collapse the two new domains in an isolated translation unit. The same
     # positive vector must still verify, and the wrong-domain assertion must fail.
     wrapper = (source / "tos_quantum.c").read_text()
@@ -164,7 +181,7 @@ def main():
     }
     report = dict(
         vm_vectors=len(v["cases"]),
-        generated_signatures=6,
+        generated_signatures=8,
         invalid_domains_rejected=True,
         domain_alias_mutation_detected=True,
         sources=sources,
