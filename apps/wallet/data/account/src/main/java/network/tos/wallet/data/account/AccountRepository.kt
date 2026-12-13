@@ -521,8 +521,9 @@ class AccountRepository(
             }
 
             val identities = (records.values.map { it.identity } + wallets.mapNotNull { it.quantumIdentity }).distinct()
-            val matchingIdentities = phraseMatchingIdentities(mnemonic, identities)
-            val matching = records.values.filter { it.identity in matchingIdentities && it.identity.wallet.initialAuthority.contract == contract }
+            val selectedIdentities = identities.filter { it.wallet.initialAuthority.contract == contract }
+            val matchingIdentities = phraseMatchingIdentities(mnemonic, selectedIdentities)
+            val matching = records.values.filter { it.identity in matchingIdentities }
             require(matching.size <= 1) { "Phrase matches multiple local Quantum enrollments; resolve duplicate wallet data first" }
             val record = matching.singleOrNull()
             if (record != null) {
