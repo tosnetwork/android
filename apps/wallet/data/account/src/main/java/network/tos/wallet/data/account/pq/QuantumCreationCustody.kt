@@ -1,5 +1,11 @@
 package network.tos.wallet.data.account.pq
 
+import network.tos.blockchain.ton.contract.SelfPayContract
+import network.tos.security.pq.primaryMaterial
+import network.tos.security.pq.primarySuite
+import network.tos.security.pq.rescuePurpose
+import network.tos.blockchain.ton.contract.QuantumAuthRole
+
 import android.content.Context
 import android.content.SharedPreferences
 import network.tos.security.Security
@@ -136,11 +142,11 @@ internal class QuantumCreationCustody internal constructor(
         try {
             master = network.tos.blockchain.TosQuantumMnemonic.masterAndWipePassword(words.toList(), CharArray(0))
             val original = birth.wallet.initialAuthority
-            primary = network.tos.security.pq.QuantumKdf.deriveAndWipe(network.tos.security.pq.QuantumKdf.Material.PRIMARY,
-                master.copyOf(), original.namespace, original.globalId, 0, 0)
+            primary = network.tos.security.pq.QuantumKdf.deriveAndWipe(original.contract.primaryMaterial,
+                master.copyOf(), original.namespace, original.globalId, birth.wallet.walletId, 0)
             rescue = network.tos.security.pq.QuantumKdf.deriveAndWipe(network.tos.security.pq.QuantumKdf.Material.RESCUE,
-                master.copyOf(), original.namespace, original.globalId, 0, 0)
-            check(QuantumCrypto.publicKey(QuantumRole.PRIMARY, primary).contentEquals(original.primaryKey) &&
+                master.copyOf(), original.namespace, original.globalId, birth.wallet.walletId, 0)
+            check(QuantumCrypto.primaryPublicKey(original.contract.primarySuite, primary).contentEquals(original.primaryKey) &&
                 QuantumCrypto.publicKey(QuantumRole.RESCUE, rescue).contentEquals(original.rescueKey)) {
                 "Original privacy master differs from birth provenance"
             }
@@ -179,7 +185,7 @@ internal class QuantumCreationCustody internal constructor(
             val existing = preferences.getString(name, null)
             if (existing == null) store(id, role, context, seed)
             else {
-                val expected = QuantumCrypto.publicKey(role, seed)
+                val expected = context.publicKey(role, seed)
                 val actual = roles.publicKey(id.toString(), role, context, wrappingKey(false))
                 require(actual.contentEquals(expected)) { "Creation key differs from enrollment" }
                 check(preferences.edit().putString(name, existing).commit()) { "Key persistence uncertain" }
@@ -191,9 +197,23 @@ internal class QuantumCreationCustody internal constructor(
     fun signPayment(id: UUID, context: QuantumSeedVault.Context, expectedPublicKey: ByteArray, digest: ByteArray): ByteArray =
         roles.sign(id.toString(), QuantumRole.PRIMARY, context, wrappingKey(false), expectedPublicKey, QuantumPurpose.SELF_PAY, digest)
 
-    fun signRegisteredPayment(id: UUID, network: ByteArray, globalId: Int, expectedPublicKey: ByteArray, digest: ByteArray): ByteArray =
-        roles.signRegistered(id.toString(), QuantumRole.PRIMARY, network, globalId, wrappingKey(false),
-            expectedPublicKey, QuantumPurpose.SELF_PAY, digest)
+    fun requirePaymentKey(record: QuantumCreationRecord, payment: QuantumPreparedPayment) {
+        val wallet = record.identity.wallet
+        val authority = wallet.initialAuthority
+        val role = if (payment.request.role == QuantumAuthRole.PRIMARY) QuantumRole.PRIMARY else QuantumRole.RESCUE
+        val binding = QuantumSeedVault.Context(authority.namespace, authority.globalId, wallet.walletId, 0, authority.contract)
+        val key = roles.registeredPublicKey(record.id.toString(), role, binding, wrappingKey(false))
+        check(key.contentEquals(payment.signingPublicKey)) { "This device does not hold the selected current payment key" }
+    }
+
+    fun signRegisteredPayment(id: UUID, network: ByteArray, globalId: Int, expectedPublicKey: ByteArray, digest: ByteArray,
+        contract: SelfPayContract = SelfPayContract.V1, role: QuantumAuthRole = QuantumAuthRole.PRIMARY): ByteArray {
+        require(role == QuantumAuthRole.PRIMARY || contract != SelfPayContract.V1)
+        val primary = role == QuantumAuthRole.PRIMARY
+        return roles.signRegistered(id.toString(), if (primary) QuantumRole.PRIMARY else QuantumRole.RESCUE,
+            network, globalId, wrappingKey(false), expectedPublicKey,
+            if (primary) QuantumPurpose.SELF_PAY else contract.rescuePurpose, digest, contract)
+    }
 
     fun markComplete(id: UUID) = synchronized(lock) {
         check(preferences.contains(mnemonicKey(id)))

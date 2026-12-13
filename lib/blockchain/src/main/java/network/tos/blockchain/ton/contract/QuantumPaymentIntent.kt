@@ -47,7 +47,7 @@ class QuantumPaymentIntent private constructor(val recipient: AddrStd, val amoun
     }
     fun requireBound(request: Cell) = requireBound(QuantumStoredSelfPayRequest.parse(request))
     fun requireBound(request: QuantumStoredSelfPayRequest) {
-        require(request.role == QuantumAuthRole.PRIMARY && request.kind == 0 &&
+        require((request.role == QuantumAuthRole.PRIMARY || request.contract != SelfPayContract.V1) && request.kind == 0 &&
             request.executeActions?.hash() == actions().hash()) { "Payment intent differs from authorization" }
     }
     override fun equals(other: Any?): Boolean = other is QuantumPaymentIntent && recipient == other.recipient &&

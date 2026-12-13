@@ -1,6 +1,8 @@
 package network.tos.wallet.data.account.pq
 
 import network.tos.security.privacy.PrivacyNative
+import network.tos.blockchain.ton.contract.QuantumPaymentIntent
+import network.tos.blockchain.ton.contract.SelfPayContract
 import network.tos.blockchain.ton.contract.TosQuantumAccountState
 
 import android.content.Context
@@ -39,6 +41,12 @@ class QuantumAccountReader(
 
     fun read(id: UUID, identity: TosQuantumSelfPayIdentity): QuantumSelfPayAccount.Snapshot = observe(id, identity).snapshot
 
+    internal fun observePayment(id: UUID, identity: TosQuantumSelfPayIdentity, intent: QuantumPaymentIntent): Observation =
+        observe(id, identity, QuantumSelfPayFeeReserve.configIndices(intent.recipient.workchainId))
+
+    internal fun observeRecoveryControl(id: UUID, identity: TosQuantumSelfPayIdentity): Observation =
+        observe(id, identity, intArrayOf(8, 18, 19, 21, 25))
+
     internal fun observe(id: UUID, identity: TosQuantumSelfPayIdentity, configIndices: IntArray = intArrayOf(19)): Observation {
         QuantumRecoveryRecord.findIdentity(context, identity)?.let { recovery ->
             require(recovery.id == id) { "Recovery enrollment identifier mismatch" }
@@ -74,9 +82,13 @@ class QuantumAccountReader(
     internal fun observeEnrolled(id: UUID, identity: TosQuantumSelfPayIdentity, profile: QuantumNetworkProfile, configIndices: IntArray = intArrayOf(19)): Observation {
         require(configIndices.isNotEmpty() && configIndices.size <= 8 && 19 in configIndices && configIndices.toSet().size == configIndices.size && configIndices.all { it in setOf(8,18,19,20,21,24,25,48) })
         require(identity.wallet.initialAuthority.globalId == profile.globalId) { "Wallet network identity mismatch" }
+        val indices = configIndices.toMutableList()
+        if (identity.wallet.initialAuthority.contract != SelfPayContract.V1 && 8 in indices && 21 !in indices) {
+            indices.add(21)
+        }
         val session = QuantumProofSession(context, id, profile.anchor())
         val request = JSONObject().put("mode", "live").put("max_age_seconds", MAXIMUM_AGE)
-            .put("config_params", JSONArray(configIndices.toList())).toString().toByteArray(Charsets.UTF_8)
+            .put("config_params", JSONArray(indices)).toString().toByteArray(Charsets.UTF_8)
         val network = session.readBound(request, now(), transport)
         val root = BagOfCells(network.provenConfigParam(19)).roots.single()
         require(root.type == CellType.ORDINARY && root.levelMask.level == 0)

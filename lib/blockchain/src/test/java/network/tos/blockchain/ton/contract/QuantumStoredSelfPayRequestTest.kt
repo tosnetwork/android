@@ -49,6 +49,31 @@ class QuantumStoredSelfPayRequestTest {
         val maxEpoch = QuantumStoredSelfPayRequest.parse(raw(epoch = ULong.MAX_VALUE, nonce = ULong.MAX_VALUE - 1u))
         assertEquals(ULong.MAX_VALUE, maxEpoch.epoch)
     }
+    @Test fun versionedRescuePaymentsUseTheirOwnNonceAndRemainBoundToTheWallet() {
+        for (contract in listOf(SelfPayContract.V2, SelfPayContract.V3)) {
+            val authority = QuantumSelfPayAuthority(1, namespace, ByteArray(contract.keySize) { 7 },
+                ByteArray(32) { 9 }, QuantumPolicy.REQUIRED, contract)
+            val wallet = TosQuantumSelfPayWallet(authority)
+            val identity = TosQuantumSelfPayIdentity(wallet)
+            val state = QuantumSelfPayState(authority, retired = 1 shl contract.suite, epoch = 3u,
+                primaryNonce = ULong.MAX_VALUE, rescueNonce = 8u)
+            val intent = QuantumPaymentIntent(wallet.address, BigInteger.TEN, false, "rescue")
+            val action = QuantumSelfPayAction.Execute(intent.actions())
+            val request = TosQuantumSelfPayRequest(wallet.address, state, QuantumAuthRole.RESCUE, 200, action, 100)
+            val decoded = QuantumStoredSelfPayRequest.parse(request.request)
+            decoded.requireIdentity(identity)
+            intent.requireBound(decoded)
+            assertEquals(contract, decoded.contract)
+            assertEquals(8uL, decoded.nonce)
+            assertEquals(3uL, decoded.epoch)
+            assertEquals("TOS-QSP-SLH128S-v${contract.version}", request.context)
+            assertThrows(IllegalArgumentException::class.java) { decoded.requireIdentity(this.identity) }
+            assertThrows(IllegalArgumentException::class.java) {
+                TosQuantumSelfPayRequest(wallet.address, state, QuantumAuthRole.PRIMARY, 200, action, 100, policy)
+            }
+        }
+    }
+
     @Test fun unknownKindsRolesPayloadTagsAndEveryTailAreRefused() {
         for (cell in listOf(raw(role = 0), raw(role = 3), raw(kind = 2), raw(kind = 255), raw(kind = 1), raw(tail = true), raw(extraRef = true),
             raw(payload = buildCell { storeUInt(0x45584543, 32); storeRef(intent.actions()); storeBit(false) }),

@@ -63,8 +63,8 @@ class QuantumRecoveryMaterialVault(private val prefs: SharedPreferences) {
                         original.namespace, original.birthBoc, BagOfCells(authority.cell).toByteArray(), roles)
                     try {
                         QuantumBackupPayload.parseUnverified(output).use { bound ->
-                            bound.validateSnapshotKeys(authority.primaryKey, authority.rescueKey)
-                            bound.validateProvenance()
+                            bound.validateSnapshotKeys(authority.primaryKey, authority.rescueKey, authority.contract)
+                            bound.validateProvenance(authority.contract)
                         }
                         QuantumBackupCipher.encrypt(output, password)
                     } finally { output.fill(0) }
@@ -129,7 +129,7 @@ class QuantumRecoveryMaterialVault(private val prefs: SharedPreferences) {
             QuantumBackupPayload.parseUnverified(plaintext).use { payload ->
                 val rescue = requireNotNull(payload.roles.singleOrNull { it.role == QuantumRole.RESCUE.id }) { "RESCUE material unavailable" }
                 // Native signing independently derives and checks the actual current public key.
-                QuantumCrypto.sign(QuantumRole.RESCUE, QuantumPurpose.SELF_PAY, rescue.seed,
+                QuantumCrypto.sign(QuantumRole.RESCUE, current.authority.contract.rescuePurpose, rescue.seed,
                     current.authority.rescueKey, request.cell.hash().toByteArray())
             }
         }
@@ -157,7 +157,7 @@ class QuantumRecoveryMaterialVault(private val prefs: SharedPreferences) {
             inspection.validatePayload(plaintext)
             QuantumBackupPayload.parseUnverified(plaintext).use { payload ->
                 val rescue = requireNotNull(payload.roles.singleOrNull { it.role == QuantumRole.RESCUE.id })
-                QuantumCrypto.sign(QuantumRole.RESCUE, QuantumPurpose.SELF_PAY, rescue.seed,
+                QuantumCrypto.sign(QuantumRole.RESCUE, current.authority.contract.rescuePurpose, rescue.seed,
                     current.authority.rescueKey, expected.digest)
             }
         }

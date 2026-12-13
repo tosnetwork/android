@@ -35,6 +35,7 @@ internal object QuantumSimulationNative {
     fun simulate(directory: String, anchor: ByteArray, request: ByteArray, now: Long,
                  message: ByteArray, transport: QuantumProofTransport): QuantumLocalSimulation =
         QuantumLocalSimulation.acquire(directory, anchor, request, now, message, transport)
+    external fun nativeSupportsSelfPaySimulation(globalVersion: Long, walletVersion: Int): Boolean
     external fun nativeSimulate(directory: String, anchor: ByteArray, request: ByteArray, now: Long,
                                 message: ByteArray, transport: QuantumProofTransport): ByteArray
 }

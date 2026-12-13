@@ -56,7 +56,7 @@ def build():
         head = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
     if head != revision:
         raise RuntimeError('Provided proof source does not match the pinned revision')
-    work = Path(os.environ.get('TOS_PROOF_BUILD_ROOT', repository / '.gradle/quantum-proof-build')).resolve()
+    work = Path(os.environ.get('TOS_PROOF_BUILD_ROOT', repository / '.gradle/quantum-proof-build' / revision)).resolve()
     host_name = 'host-apple' if sys.platform == 'darwin' else 'host'
     host = Path(os.environ.get('TOS_PROOF_HOST_BUILD', work / host_name)).resolve()
     build_env = os.environ.copy()
@@ -132,7 +132,22 @@ def build():
                     '-I' + str(source / 'lite-client/proof-verify'),
                     str(repository / 'lib/security/src/main/cpp/wallet_receipt_jni.cpp'),
                     '-L' + str(destination), '-ltosproofverify', '-o', str(adapter)], check=True)
-    (destination / 'PROVENANCE.json').write_text(json.dumps({'revision': head, 'abi': args.abi, 'sha256': hashlib.sha256(library.read_bytes()).hexdigest(), 'receipt_adapter_sha256': hashlib.sha256(adapter.read_bytes()).hexdigest()}, indent=2) + '\n')
+    source_properties = (args.ndk / 'source.properties').read_text()
+    ndk_revision = re.search(r'^Pkg\.Revision\s*=\s*(\S+)', source_properties, re.MULTILINE)
+    if not ndk_revision:
+        raise RuntimeError('Missing NDK package revision')
+    provenance = {
+        'revision': head,
+        'abi': args.abi,
+        'android_api': 24,
+        'ndk_revision': ndk_revision.group(1),
+        'sha256': hashlib.sha256((destination / library.name).read_bytes()).hexdigest(),
+        'receipt_adapter_sha256': hashlib.sha256(adapter.read_bytes()).hexdigest(),
+        'receipt_adapter_source_sha256': hashlib.sha256(
+            (repository / 'lib/security/src/main/cpp/wallet_receipt_jni.cpp').read_bytes()
+        ).hexdigest(),
+    }
+    (destination / 'PROVENANCE.json').write_text(json.dumps(provenance, indent=2) + '\n')
 
 def main():
     # Gradle can execute independent Exec tasks concurrently even with project

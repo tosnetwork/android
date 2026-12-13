@@ -40,7 +40,7 @@ class QuantumAuthorizationRetirement internal constructor(
             for (key in listOf("epoch", "nonce")) check(text(value, key).let {
                 it.matches(Regex("0|[1-9][0-9]{0,19}")) && it.toULongOrNull() != null
             })
-            check(text(value, "role") == "PRIMARY")
+            network.tos.blockchain.ton.contract.QuantumAuthRole.valueOf(text(value, "role"))
             for (key in listOf("signature_sha256", "message_sha256")) if (!value.isNull(key)) hash(text(value, key))
             check(value.get("deploy") is Boolean)
             QuantumPaymentOutbox.Phase.valueOf(text(value, "phase"))

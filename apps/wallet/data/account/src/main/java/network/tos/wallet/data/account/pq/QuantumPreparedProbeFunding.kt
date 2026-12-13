@@ -37,6 +37,7 @@ class QuantumPreparedProbeFunding internal constructor(
         require(now in 1..0xffffffffL && ttl in 1..3600)
         check(entry.phase == QuantumRecoveryProbeJournal.Phase.SIGNED)
         entry.requireCurrent(observation, now)
+        QuantumSelfPayNetwork.requireSimulation(observation, now)
         val current = (QuantumSelfPayAccount.bind(identity, observation.proof, now, 300).snapshot(now).status
             as? QuantumSelfPayAccount.Status.Active)?.state ?: error("Probe funding requires an active wallet")
         stateHash = current.cell.hash().toByteArray()
@@ -53,6 +54,7 @@ class QuantumPreparedProbeFunding internal constructor(
     }
     fun requireFresh(now: Long) {
         entry.requireCurrent(observation, now)
+        QuantumSelfPayNetwork.requireSimulation(observation, now)
         check(now in 1 until expiresAt) { "Probe funding request expired" }
     }
     internal fun requireRevalidated(fresh: QuantumAccountReader.Observation, now: Long) {

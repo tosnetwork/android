@@ -19,9 +19,9 @@ else
 fi
 printf '%s\n' "$output" | tee build/quantum-proof-device/instrumentation.log
 # Instrumentation can exit0 after a crash or a zero-test run. Require the whole
-# selected suite:4 transaction/JNI,3 proof/session and1 persisted simulation test.
-if [[ "$status" != 0 ]] || [[ "$output" != *'OK (8 tests)'* ]] || [[ "$output" == *'FAILURES!!!'* ]]; then
-  echo 'quantum-proof-device: FAILED (expected all8 tests)' >&2
+# selected suite of 4 transaction/JNI, 5 proof/session, and 2 persisted simulation tests.
+if [[ "$status" != 0 ]] || [[ "$output" != *'OK (11 tests)'* ]] || [[ "$output" == *'FAILURES!!!'* ]]; then
+  echo 'quantum-proof-device: FAILED (expected all 11 tests)' >&2
   exit 1
 fi
-echo 'quantum-proof-device: PASS (8 tests)'
+echo 'quantum-proof-device: PASS (11 tests)'

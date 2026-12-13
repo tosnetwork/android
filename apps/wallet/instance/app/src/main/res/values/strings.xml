@@ -32,6 +32,15 @@
     <string name="quantum_root_hash">Zerostate root hash</string>
     <string name="quantum_file_hash">Zerostate file hash</string>
     <string name="quantum_network_invalid">Enter a signed 32-bit network ID and two nonzero 64-digit hexadecimal hashes. Configuration must be saved successfully.</string>
+    <string name="quantum_payment_use_rescue">Sign this payment with the RESCUE key</string>
+    <string name="quantum_restore_wallet_id_invalid">Enter a whole number between 0 and 4294967295.</string>
+    <string name="quantum_restore_address_invalid">Enter 0: followed by 64 hexadecimal digits.</string>
+    <string name="quantum_restore_wallet_id_label">Subwallet ID (mobile default 0, tosctl default 42)</string>
+    <string name="quantum_restore_expected_address">Original raw address, if known (0:…)</string>
+    <string name="quantum_choose_primary">Choose the PRIMARY signing algorithm</string>
+    <string name="quantum_primary_44">ML-DSA-44 · V1 · v16 and later · lowest signing cost</string>
+    <string name="quantum_primary_65">ML-DSA-65 · V3 · v17 and later · requires 26,000 gas credit</string>
+    <string name="quantum_primary_87">ML-DSA-87 · V2 · v17 and later · requires 32,000 gas credit</string>
     <string name="quantum_backup_phrase_title">Back up your recovery phrase</string>
     <string name="quantum_backup_phrase_hint">Write these 24 words down offline and keep them private. Recovery also requires the same trusted network profile shown below. You will confirm three words before the wallet is created.</string>
     <string name="quantum_backup_profile_title">Trusted network profile — keep these values with your recovery phrase</string>

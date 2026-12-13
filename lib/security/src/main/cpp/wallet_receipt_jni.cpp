@@ -7,6 +7,21 @@
 #include "persisted.h"
 #include "embedded.h"
 
+// Older SDK revisions predate the profile query and implement only v16/V1.
+extern "C" int tos_proof_supports_self_pay_simulation(uint32_t, uint32_t)
+    __attribute__((weak, visibility("default")));
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_network_tos_security_pq_QuantumSimulationNative_nativeSupportsSelfPaySimulation(
+    JNIEnv *, jobject, jlong version, jint wallet) {
+  if (version < 0 || version > UINT32_MAX || wallet <= 0) return JNI_FALSE;
+  if (tos_proof_supports_self_pay_simulation) {
+    return tos_proof_supports_self_pay_simulation(static_cast<uint32_t>(version),
+                                                  static_cast<uint32_t>(wallet)) == 1;
+  }
+  return version == 16 && wallet == 1;
+}
+
 namespace {
 constexpr jsize limit = 1048576;
 void fail(JNIEnv *env, const char *type, const char *message) {

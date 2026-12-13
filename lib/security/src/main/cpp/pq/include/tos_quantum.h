@@ -5,9 +5,11 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Roles: 1 ML-DSA-44 PRIMARY; 2 SLH-SHA2-128s rescue.
+/* Roles: 1 ML-DSA-44 PRIMARY; 2 SLH-SHA2-128s rescue;
+ * 5 ML-DSA-65 V3 PRIMARY; 6 ML-DSA-87 V2 PRIMARY (both purpose 4 only).
  * Purposes: 1 AUTH; 2 POP; 3 preparation (rescue only);
  * 4 self-pay request; 5 self-pay possession proof (role-specific domains).
+ * 6 V2 self-pay RESCUE request; 7 V3 self-pay RESCUE request.
  * Seed sizes: 32/48; entropy sizes: 32/16. Caller supplies checked OS entropy.
  * Digest is exactly 32 bytes. No expanded secret leaves the native call.
  * This stateless API never signs LMS or grants a fee-state reservation. */

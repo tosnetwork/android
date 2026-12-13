@@ -2,6 +2,7 @@ package network.tos.wallet.app.ui.screen.init
 
 import android.graphics.Color
 import network.tos.blockchain.TosV1Mnemonic
+import network.tos.blockchain.ton.contract.SelfPayContract
 import android.os.Parcel
 import android.os.Parcelable
 import androidx.lifecycle.SavedStateHandle
@@ -62,6 +63,11 @@ class InitModelState(private val savedStateHandle: SavedStateHandle) {
     var quantumCreationId: String?
         get() = savedStateHandle["quantum_creation_id"]
         set(value) = savedStateHandle.set("quantum_creation_id", value)
+
+    var creationContract: SelfPayContract
+        get() = savedStateHandle.get<String>("quantum_creation_contract")?.let { SelfPayContract.valueOf(it) }
+            ?: SelfPayContract.V1
+        set(value) = savedStateHandle.set("quantum_creation_contract", value.name)
 
     var quantumRecovery: Boolean
         get() = savedStateHandle["quantum_recovery"] ?: false

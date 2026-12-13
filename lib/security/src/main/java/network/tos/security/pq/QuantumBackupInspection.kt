@@ -25,8 +25,8 @@ class QuantumBackupInspection private constructor(
         QuantumBackupPayload.parseUnverified(plaintext).use { payload ->
             val identity = payload.validateIdentity(snapshot.globalId, root, file, snapshot.namespace)
             require(identity.birth == birth && identity.snapshot.hash.contentEquals(snapshot.hash))
-            payload.validateSnapshotKeys(snapshot.primaryKey, snapshot.rescueKey)
-            payload.validateProvenance()
+            payload.validateSnapshotKeys(snapshot.primaryKey, snapshot.rescueKey, snapshot.contract)
+            payload.validateProvenance(snapshot.contract)
         }
     }
 
@@ -51,8 +51,8 @@ class QuantumBackupInspection private constructor(
             require(digest.size == 32)
             return QuantumBackupPayload.parseUnverified(plaintext).use { payload ->
                 val identity = payload.validateIdentity(expectedGlobalId, expectedRoot, expectedFile, expectedNamespace)
-                payload.validateSnapshotKeys(identity.snapshot.primaryKey, identity.snapshot.rescueKey)
-                payload.validateProvenance()
+                payload.validateSnapshotKeys(identity.snapshot.primaryKey, identity.snapshot.rescueKey, identity.snapshot.contract)
+                payload.validateProvenance(identity.snapshot.contract)
                 QuantumBackupInspection(identity.birth, identity.snapshot, payload.roles.map {
                     Role(if (it.role == 1) QuantumRole.PRIMARY else QuantumRole.RESCUE,
                         it.account, it.generation, it.sourceProfile)

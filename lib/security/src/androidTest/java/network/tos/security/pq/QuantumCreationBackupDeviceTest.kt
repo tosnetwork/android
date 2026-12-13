@@ -20,21 +20,26 @@ class QuantumCreationBackupDeviceTest {
     private val namespace = ByteArray(32) { (it + 32).toByte() }
     private val root = ByteArray(32) { 3 }
     private val file = ByteArray(32) { 4 }
-    private fun fixture(generation: Long = 0, includeRescue: Boolean = true,
+    private fun fixture(generation: Long = 0, includeRescue: Boolean = true, contract: SelfPayContract = SelfPayContract.V1,
                         body: (QuantumSeedVault, SecretKey, String, TosQuantumSelfPayIdentity, android.content.SharedPreferences) -> Unit) {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val prefs = app.getSharedPreferences("creation-export-${UUID.randomUUID()}", 0)
         val id = UUID.randomUUID().toString()
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
         val master = TosQuantumMnemonic.masterAndWipePassword(words, charArrayOf())
-        val primary = QuantumKdf.deriveAndWipe(QuantumKdf.Material.PRIMARY, master.copyOf(), namespace, 3, 0, generation)
+        val material = when (contract) {
+            SelfPayContract.V1 -> QuantumKdf.Material.PRIMARY
+            SelfPayContract.V2 -> QuantumKdf.Material.PRIMARY87
+            SelfPayContract.V3 -> QuantumKdf.Material.PRIMARY65
+        }
+        val primary = QuantumKdf.deriveAndWipe(material, master.copyOf(), namespace, 3, 0, generation)
         val rescue = QuantumKdf.deriveAndWipe(QuantumKdf.Material.RESCUE, master.copyOf(), namespace, 3, 0, generation)
         try {
+            val context = QuantumSeedVault.Context(namespace, 3, 0, generation, contract)
             val authority = QuantumSelfPayAuthority(3, namespace,
-                QuantumCrypto.publicKey(QuantumRole.PRIMARY, primary), QuantumCrypto.publicKey(QuantumRole.RESCUE, rescue))
+                context.publicKey(QuantumRole.PRIMARY, primary), context.publicKey(QuantumRole.RESCUE, rescue), contract = contract)
             val birth = TosQuantumSelfPayIdentity(TosQuantumSelfPayWallet(authority))
             val vault = QuantumSeedVault(prefs)
-            val context = QuantumSeedVault.Context(namespace, 3, 0, generation)
             vault.importAndWipe(id, QuantumRole.PRIMARY, context, key, primary)
             if (includeRescue) vault.importAndWipe(id, QuantumRole.RESCUE, context, key, rescue)
             body(vault, key, id, birth, prefs)
@@ -63,6 +68,27 @@ class QuantumCreationBackupDeviceTest {
             }
         } finally { plaintext.fill(0); encrypted.fill(0) }
         assertEquals(before, prefs.all)
+    }
+
+    @Test fun versionedExportPreservesOnlyEachSurvivingOriginalRole() {
+        for (contract in listOf(SelfPayContract.V2, SelfPayContract.V3)) fixture(contract = contract) { vault, key, id, birth, _ ->
+            val original = birth.wallet.initialAuthority
+            for (retained in QuantumRole.entries) {
+                val current = QuantumSelfPayAuthority(3, namespace,
+                    if (retained == QuantumRole.PRIMARY) original.primaryKey else ByteArray(contract.keySize) { 7 },
+                    if (retained == QuantumRole.RESCUE) original.rescueKey else ByteArray(32) { 9 }, contract = contract)
+                val password = "public role export password"
+                val encrypted = vault.encryptedCreationBackup(id, key, birth, current, root, file, words, password.toCharArray())
+                val plain = QuantumBackupCipher.decrypt(encrypted, password.toCharArray())
+                try {
+                    QuantumBackupPayload.parseUnverified(plain).use { payload ->
+                        assertEquals(listOf(retained.id), payload.roles.map { it.role })
+                        payload.validateSnapshotKeys(current.primaryKey, current.rescueKey, contract)
+                        payload.validateProvenance(contract)
+                    }
+                } finally { plain.fill(0) }
+            }
+        }
     }
 
     @Test fun wrongProvenanceOrAuthorityIsRejectedWithoutCustodyWrites() = fixture { vault, key, id, birth, prefs ->

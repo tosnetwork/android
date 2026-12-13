@@ -9,6 +9,7 @@ import network.tos.blockchain.ton.extensions.toByteArray
 import network.tos.security.pq.QuantumProofSession
 import network.tos.security.pq.QuantumProofTransport
 import network.tos.security.pq.QuantumVerifiedRead
+import network.tos.wallet.data.account.pq.QuantumCreationRecord
 import network.tos.wallet.data.account.pq.QuantumSelfPayAccount
 import network.tos.wallet.data.account.pq.QuantumSelfPayNetwork
 import network.tos.wallet.data.account.pq.QuantumPreparedRecoveryControl
@@ -141,6 +142,10 @@ class QuantumSelfPayAccountTest {
                 val profile = QuantumNetworkProfile(1, anchor.getString("root_hash"), anchor.getString("file_hash"))
                 val observation = QuantumAccountReader.Observation(UUID.randomUUID(), birth, profile, recoveryBase, proof, s)
                 if (role == "active") {
+                    val missing = assertThrows(IllegalStateException::class.java) {
+                        QuantumPreparedRecoveryControl(observation, QuantumPreparedRecoveryControl.Kind.LOCK_PRIMARY, now, 120)
+                    }
+                    assertEquals("Proven configuration absent or ambiguous", missing.message)
                     val primarySeed = ByteArray(QuantumRole.PRIMARY.seedSize) { 23 } // Public, unfunded vectors.
                     val rescueSeed = ByteArray(QuantumRole.RESCUE.seedSize) { 31 }
                     val primary = QuantumCrypto.publicKey(QuantumRole.PRIMARY, primarySeed)
@@ -164,80 +169,6 @@ class QuantumSelfPayAccountTest {
                         QuantumSelfPayAuthority(1, ByteArray(32) { 7 }, primary, rescue, QuantumPolicy.REQUIRED))) {
                         assertThrows(IllegalArgumentException::class.java) {
                             QuantumPreparedRecoveryProbe(observation, bad, ByteArray(32) { 9 }, now, 120)
-                        }
-                    }
-                    for (kind in QuantumPreparedRecoveryControl.Kind.entries) {
-                        val control = QuantumPreparedRecoveryControl(observation, kind, now, 120)
-                        assertEquals(QuantumAuthRole.RESCUE, control.request.role)
-                        assertEquals("TOS-QSP-SLH128S-v1", control.request.context)
-                        assertArrayEquals(birth.wallet.initialAuthority.rescueKey, control.signingPublicKey)
-                        control.requireRevalidated(observation, now)
-                        assertThrows(IllegalArgumentException::class.java) {
-                            control.requireRevalidated(observation.copy(id = UUID.randomUUID()), now)
-                        }
-                        assertThrows(IllegalStateException::class.java) { control.requireFresh(control.expiresAt) }
-                        val root = File(instrumentation.targetContext.noBackupFilesDir, "control-journal-test-${UUID.randomUUID()}")
-                        check(root.mkdir())
-                        val isolatedContext = object : android.content.ContextWrapper(instrumentation.targetContext) {
-                            override fun getNoBackupFilesDir() = root
-                            override fun getApplicationContext(): android.content.Context = this
-                        }
-                        try {
-                            val journal = QuantumRecoveryControlJournal(isolatedContext)
-                            assertThrows(IllegalStateException::class.java) { journal.reserve(control, now) }
-                            QuantumPaymentOutbox(isolatedContext).isolateRecoveredIdentity(birth)
-                            val entry = journal.reserve(control, now)
-                            assertThrows(IllegalStateException::class.java) {
-                                entry.next(QuantumRecoveryControlJournal.Phase.SIGNED, ByteArray(7856))
-                            }
-                            assertThrows(IllegalArgumentException::class.java) {
-                                QuantumRecoveryControlJournal.Entry.decode(entry.encode() + byteArrayOf(0))
-                            }
-                            assertArrayEquals(control.request.digest, QuantumRecoveryControlJournal(isolatedContext).pending(birth)!!.requestHash)
-                            assertThrows(IllegalStateException::class.java) { journal.reserve(control, now) }
-                            var calls = 0
-                            assertThrows(IllegalStateException::class.java) {
-                                journal.sign(control, observation, now, UUID.randomUUID()) { calls++; ByteArray(0) }
-                            }
-                            assertEquals(0, calls)
-                            assertThrows(java.io.IOException::class.java) {
-                                journal.sign(control, observation, now, entry.operation) {
-                                    calls++
-                                    // Read only public journal bytes: callback must start after SIGNING was written.
-                                    val stored = File(root, "quantum-recovery-controls").listFiles()!!.single { it.name.endsWith(".qrc") }.readBytes()
-                                    assertEquals(QuantumRecoveryControlJournal.Phase.SIGNING.ordinal, stored[4].toInt())
-                                    throw java.io.IOException("Injected uncertain signing")
-                                }
-                            }
-                            assertEquals(1, calls)
-                            val restarted = QuantumRecoveryControlJournal(isolatedContext)
-                            assertEquals(QuantumRecoveryControlJournal.Phase.SIGNING, restarted.pending(birth)!!.phase)
-                            assertThrows(IllegalStateException::class.java) {
-                                restarted.sign(control, observation, now, entry.operation) { calls++; ByteArray(0) }
-                            }
-                            assertEquals(1, calls)
-                        } finally { check(root.deleteRecursively()) }
-                        for (point in listOf("before_file_sync", "before_rename", "before_directory_sync")) {
-                            val failureRoot = File(instrumentation.targetContext.noBackupFilesDir, "control-fault-${UUID.randomUUID()}")
-                            check(failureRoot.mkdir())
-                            val failureContext = object : android.content.ContextWrapper(instrumentation.targetContext) {
-                                override fun getNoBackupFilesDir() = failureRoot
-                                override fun getApplicationContext(): android.content.Context = this
-                            }
-                            try {
-                                QuantumPaymentOutbox(failureContext).isolateRecoveredIdentity(birth)
-                                val initial = QuantumRecoveryControlJournal(failureContext).reserve(control, now)
-                                val failing = QuantumRecoveryControlJournal(failureContext) { if (it == point) throw java.io.IOException("Injected persistence failure") }
-                                var called = false
-                                assertThrows(java.io.IOException::class.java) {
-                                    failing.sign(control, observation, now, initial.operation) { called = true; ByteArray(0) }
-                                }
-                                assertFalse("No signing before durable SIGNING", called)
-                                assertThrows(IllegalStateException::class.java) {
-                                    QuantumRecoveryControlJournal(failureContext).sign(control, observation, now, initial.operation) { called = true; ByteArray(0) }
-                                }
-                                assertFalse(called)
-                            } finally { check(failureRoot.deleteRecursively()) }
                         }
                     }
                 } else {
@@ -264,6 +195,107 @@ class QuantumSelfPayAccountTest {
             assertNotNull(runCatching { prove("active", corrupt = true) }.exceptionOrNull())
         } finally { directories.forEach { it.deleteRecursively() } }
     }
+    @Test fun controlsUseAnAuthenticatedFeeScheduleBeforeJournalReservation() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        for (fixtureContract in SelfPayContract.entries) {
+            val fixture = QuantumPaymentProofFixture(fixtureContract)
+            val context = fixture.context
+            val id = UUID.randomUUID()
+            val now = fixture.now
+            val birth = fixture.identity
+            try {
+                QuantumCreationRecord(id, fixture.profile, birth).save(context)
+                fixture.enroll(id)
+                val reader = QuantumAccountReader(context, fixture.transport()) { now }
+                val observation = reader.observeRecoveryControl(id, birth)
+                assertThrows(IllegalStateException::class.java) { observation.network.provenConfigParam(48) }
+                val partial = reader.observe(id, birth, intArrayOf(8, 19, 21))
+                for (kind in QuantumPreparedRecoveryControl.Kind.entries) {
+                    val control = QuantumPreparedRecoveryControl(observation, kind, now, 120)
+                    assertEquals(QuantumAuthRole.RESCUE, control.request.role)
+                    assertEquals("TOS-QSP-SLH128S-v${fixtureContract.version}", control.request.context)
+                    assertArrayEquals(birth.wallet.initialAuthority.rescueKey, control.signingPublicKey)
+                    control.requireRevalidated(observation, now)
+                    val missing = assertThrows(IllegalStateException::class.java) {
+                        control.requireRevalidated(partial, now)
+                    }
+                    assertEquals("Proven configuration absent or ambiguous", missing.message)
+                    assertThrows(IllegalArgumentException::class.java) {
+                        control.requireRevalidated(observation.copy(id = UUID.randomUUID()), now)
+                    }
+                    assertThrows(IllegalStateException::class.java) { control.requireFresh(control.expiresAt) }
+                    if (fixtureContract != SelfPayContract.V1) continue
+                    val root = File(instrumentation.targetContext.noBackupFilesDir, "control-journal-test-${UUID.randomUUID()}")
+                    check(root.mkdir())
+                    val isolatedContext = object : android.content.ContextWrapper(instrumentation.targetContext) {
+                        override fun getNoBackupFilesDir() = root
+                        override fun getApplicationContext(): android.content.Context = this
+                    }
+                    try {
+                        val journal = QuantumRecoveryControlJournal(isolatedContext)
+                        assertThrows(IllegalStateException::class.java) { journal.reserve(control, now) }
+                        QuantumPaymentOutbox(isolatedContext).isolateRecoveredIdentity(birth)
+                        val entry = journal.reserve(control, now)
+                        assertThrows(IllegalStateException::class.java) {
+                            entry.next(QuantumRecoveryControlJournal.Phase.SIGNED, ByteArray(7856))
+                        }
+                        assertThrows(IllegalArgumentException::class.java) {
+                            QuantumRecoveryControlJournal.Entry.decode(entry.encode() + byteArrayOf(0))
+                        }
+                        assertArrayEquals(control.request.digest, QuantumRecoveryControlJournal(isolatedContext).pending(birth)!!.requestHash)
+                        assertThrows(IllegalStateException::class.java) { journal.reserve(control, now) }
+                        var calls = 0
+                        assertThrows(IllegalStateException::class.java) {
+                            journal.sign(control, observation, now, UUID.randomUUID()) { calls++; ByteArray(0) }
+                        }
+                        assertEquals(0, calls)
+                        assertThrows(java.io.IOException::class.java) {
+                            journal.sign(control, observation, now, entry.operation) {
+                                calls++
+                                // Read only public journal bytes: callback must start after SIGNING was written.
+                                val stored = File(root, "quantum-recovery-controls").listFiles()!!.single { it.name.endsWith(".qrc") }.readBytes()
+                                assertEquals(QuantumRecoveryControlJournal.Phase.SIGNING.ordinal, stored[4].toInt())
+                                throw java.io.IOException("Injected uncertain signing")
+                            }
+                        }
+                        assertEquals(1, calls)
+                        val restarted = QuantumRecoveryControlJournal(isolatedContext)
+                        assertEquals(QuantumRecoveryControlJournal.Phase.SIGNING, restarted.pending(birth)!!.phase)
+                        assertThrows(IllegalStateException::class.java) {
+                            restarted.sign(control, observation, now, entry.operation) { calls++; ByteArray(0) }
+                        }
+                        assertEquals(1, calls)
+                    } finally { check(root.deleteRecursively()) }
+                    for (point in listOf("before_file_sync", "before_rename", "before_directory_sync")) {
+                        val failureRoot = File(instrumentation.targetContext.noBackupFilesDir, "control-fault-${UUID.randomUUID()}")
+                        check(failureRoot.mkdir())
+                        val failureContext = object : android.content.ContextWrapper(instrumentation.targetContext) {
+                            override fun getNoBackupFilesDir() = failureRoot
+                            override fun getApplicationContext(): android.content.Context = this
+                        }
+                        try {
+                            QuantumPaymentOutbox(failureContext).isolateRecoveredIdentity(birth)
+                            val initial = QuantumRecoveryControlJournal(failureContext).reserve(control, now)
+                            val failing = QuantumRecoveryControlJournal(failureContext) { if (it == point) throw java.io.IOException("Injected persistence failure") }
+                            var called = false
+                            assertThrows(java.io.IOException::class.java) {
+                                failing.sign(control, observation, now, initial.operation) { called = true; ByteArray(0) }
+                            }
+                            assertFalse("No signing before durable SIGNING", called)
+                            assertThrows(IllegalStateException::class.java) {
+                                QuantumRecoveryControlJournal(failureContext).sign(control, observation, now, initial.operation) { called = true; ByteArray(0) }
+                            }
+                            assertFalse(called)
+                        } finally { check(failureRoot.deleteRecursively()) }
+                    }
+                }
+            } finally {
+                File(context.noBackupFilesDir, "quantum-proof-checkpoints/$id").deleteRecursively()
+                File(context.noBackupFilesDir, "quantum-creation/$id.json").delete()
+            }
+        }
+    }
+
     private fun verifyProbeJournal(observation: QuantumAccountReader.Observation, plan: QuantumPreparedRecoveryProbe,
                                    primarySeed: ByteArray, rescueSeed: ByteArray, now: Long) {
         val base = InstrumentationRegistry.getInstrumentation().targetContext

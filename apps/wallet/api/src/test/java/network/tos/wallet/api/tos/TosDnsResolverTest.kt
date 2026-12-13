@@ -47,7 +47,7 @@ class TosDnsResolverTest {
 
     @Test
     fun `invalid and non TOS names fail before network access`() {
-        listOf("alice.tos.", "alice..tos", "älice.tos", "alice.ton", " alice.tos").forEach { name ->
+        listOf("alice.tos.", "alice..tos", "älice.tos", "Kate.tos", "a/b.tos", "a:b.tos", "alice.ton", " alice.tos").forEach { name ->
             assertThrows(IllegalArgumentException::class.java) { TosDnsResolver.canonicalName(name) }
         }
     }

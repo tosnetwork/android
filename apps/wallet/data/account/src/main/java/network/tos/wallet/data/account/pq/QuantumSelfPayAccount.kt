@@ -27,7 +27,8 @@ class QuantumSelfPayAccount private constructor(
         class Active(val state: QuantumSelfPayState) : Status()
     }
     /** Raw recorded balance/debt; pending fees must still be calculated before spending. */
-    data class Snapshot(val status: Status, val balance: BigInteger, val storageDebt: BigInteger, val lastPaid: Long)
+    data class Snapshot(val status: Status, val balance: BigInteger, val storageDebt: BigInteger, val lastPaid: Long,
+                        val usedCells: Long = 0, val usedBits: Long = 0)
 
     fun snapshot(now: Long): Snapshot {
         proof.requireLive(now, maximumAge)
@@ -59,11 +60,13 @@ class QuantumSelfPayAccount private constructor(
             require(s.loadBit()) { "Present account expected" }
             val address = s.loadAddress()
             require(address == wallet.address) { "Account address mismatch" }
-            repeat(2) {
-                val count = s.loadUInt(3).toInt()
-                require(count < 7)
-                s.loadBits(count * 8)
+            fun storageCount(): Long {
+                val width = s.loadUInt(3).toInt()
+                require(width < 7)
+                return if (width == 0) 0 else s.loadUInt(width * 8).toLong()
             }
+            val usedCells = storageCount()
+            val usedBits = storageCount()
             when (s.loadUInt(3).toInt()) {
                 0 -> Unit
                 1 -> s.loadBits(256)
@@ -81,11 +84,11 @@ class QuantumSelfPayAccount private constructor(
             if (s.loadBit()) {
                 val active = TosQuantumAccountState.snapshot(boc, wallet.address, wallet.code)
                 val state = wallet.readState(wallet.address, wallet.code, active.data)
-                return Snapshot(Status.Active(state), active.balance, active.storageDebt, active.lastPaid)
+                return Snapshot(Status.Active(state), active.balance, active.storageDebt, active.lastPaid, usedCells, usedBits)
             }
             val status = if (s.loadBit()) Status.Frozen(s.loadBits(256).toByteArray()) else Status.Uninitialized
             require(s.remainingBits == 0 && s.refsPosition == s.refs.size) { "Trailing account data" }
-            return Snapshot(status, balance, debt, lastPaid)
+            return Snapshot(status, balance, debt, lastPaid, usedCells, usedBits)
         }
     }
 }

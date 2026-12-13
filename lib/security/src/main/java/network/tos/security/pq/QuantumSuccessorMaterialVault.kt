@@ -28,6 +28,10 @@ class QuantumSuccessorMaterialVault(private val prefs: SharedPreferences) {
     /** Caller authenticates and supplies a fresh, independently verified current state. */
     fun generate(id: UUID, birth: TosQuantumSelfPayIdentity, current: QuantumSelfPayState,
                  root: ByteArray, file: ByteArray, key: SecretKey): Stage = synchronized(lock) {
+        require(birth.wallet.initialAuthority.contract == current.authority.contract)
+        require(current.authority.contract == network.tos.blockchain.ton.contract.SelfPayContract.V1) {
+            "A successor possession probe is unavailable for this wallet version"
+        }
         check(prefs.getString(name(id), null) == null) { "Successor material already staged or persistence uncertain" }
         check(prefs.all.keys.count { it.startsWith("quantum.successor.material.v1.") } < 64)
         require(current.walletId == birth.wallet.walletId)
@@ -59,7 +63,7 @@ class QuantumSuccessorMaterialVault(private val prefs: SharedPreferences) {
                 birth.toBoc(), BagOfCells(authority.cell).toByteArray(), roles)
             QuantumBackupPayload.parseUnverified(plaintext).use {
                 it.validateIdentity(authority.globalId, rootHash, fileHash, authority.namespace)
-                it.validateSnapshotKeys(authority.primaryKey, authority.rescueKey); it.validateProvenance()
+                it.validateSnapshotKeys(authority.primaryKey, authority.rescueKey, authority.contract); it.validateProvenance(authority.contract)
             }
             val header = header(current, rootHash, fileHash)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")

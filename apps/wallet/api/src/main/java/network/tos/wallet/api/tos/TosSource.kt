@@ -393,9 +393,27 @@ class TosSource(
     /** node getAccountNfts -> the owner's NFT item addresses (raw wc:hex). */
     fun getAccountNftItems(owner: String, testnet: Boolean = false): List<String> {
         val result = rpc.callObject("getAccountNfts", JSONObject().put("address", owner), testnet)
-        val arr = result.optJSONArray("nfts") ?: return emptyList()
-        return (0 until arr.length()).mapNotNull {
-            arr.optJSONObject(it)?.optString("nft_item")?.takeIf { s -> s.isNotBlank() }
+        if (result.has("index_state")) {
+            val state = result.getJSONObject("index_state")
+            require(state.opt("complete") == true &&
+                (!state.has("ownership_complete") || state.opt("ownership_complete") == true)) {
+                "NFT ownership index is incomplete"
+            }
+        }
+        val entries = result.getJSONArray("nfts")
+        return (0 until entries.length()).map { index ->
+            val item = entries.getJSONObject(index).get("nft_item")
+            require(item is String && item.isNotBlank()) { "Invalid NFT item address" }
+            item
+        }
+    }
+
+    /** Only a complete refresh may replace the account's cached collectibles. */
+    fun getAccountNftData(owner: String, testnet: Boolean, limit: Int): List<TosNftItemData>? {
+        val node = snapshot(testnet)
+        val addresses = withRetry { node.getAccountNftItems(owner, testnet) } ?: return null
+        return addresses.take(limit).map { address ->
+            withRetry { node.getNftItemData(address, testnet) } ?: return null
         }
     }
 

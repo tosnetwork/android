@@ -53,6 +53,7 @@ class QuantumPaymentOutbox internal constructor(context: Context, private val fa
             it.requireIdentity(identity); intent.requireBound(it)
         }
         internal fun request(): Cell = authorization().cell
+        val role: QuantumAuthRole get() = authorization().role
         val deadline: Long get() = authorization().deadline
         companion object { internal fun parse(value: JSONObject) = Entry(JSONObject(value.toString())) }
     }
@@ -473,10 +474,17 @@ class QuantumPaymentOutbox internal constructor(context: Context, private val fa
             write(entry); entry
         }
     }
+    private fun verifyPayment(entry: Entry, signature: ByteArray): Boolean {
+        val request = entry.authorization()
+        return if (request.role == QuantumAuthRole.PRIMARY)
+            QuantumCrypto.verifyPrimarySelfPay(request.contract.primarySuite, entry.signingPublicKey, entry.requestHash, signature)
+        else QuantumCrypto.verify(QuantumRole.RESCUE, request.contract.rescuePurpose, entry.signingPublicKey, entry.requestHash, signature)
+    }
+
     internal fun sign(entry: Entry, signer: (Entry) -> ByteArray): Unit = recoveryGate {
         val signing = update(entry, setOf(Phase.RESERVED)) { it.put("phase", Phase.SIGNING.name) }
         val signature = signer(signing)
-        check(QuantumCrypto.verify(QuantumRole.PRIMARY, QuantumPurpose.SELF_PAY, signing.signingPublicKey, signing.requestHash, signature))
+        check(verifyPayment(signing, signature))
         update(signing, setOf(Phase.SIGNING)) { value ->
             value.put("signature", encode(signature)).put("message", encode(message(signing, signature)))
                 .put("phase", Phase.SIGNED.name)
@@ -528,14 +536,15 @@ class QuantumPaymentOutbox internal constructor(context: Context, private val fa
         val value = JSONObject(text); check(value.get("version") is Int && value.get("version") == 1)
         val entry = Entry.parse(value)
         check((expectedIdentity == null || entry.identity == expectedIdentity) && entry.profile.globalId == entry.identity.wallet.initialAuthority.globalId)
-        check(entry.requestBOC.size in 1..MAX_MESSAGE && entry.requestHash.size == 32 && entry.signingPublicKey.size == 1312)
+        check(entry.requestBOC.size in 1..MAX_MESSAGE && entry.requestHash.size == 32)
         val authorization = entry.authorization()
+        check(entry.signingPublicKey.size == if (authorization.role == QuantumAuthRole.PRIMARY) authorization.contract.keySize else QuantumRole.RESCUE.publicKeySize)
         check(authorization.cell.hash().toByteArray().contentEquals(entry.requestHash) && authorization.globalId == entry.profile.globalId)
         when (entry.phase) {
             Phase.RESERVED, Phase.SIGNING -> check(entry.signature == null && entry.signedBOC == null && entry.feeApproval == null)
             else -> {
                 val sig = checkNotNull(entry.signature); val boc = checkNotNull(entry.signedBOC)
-                check(boc.size in 1..MAX_MESSAGE && QuantumCrypto.verify(QuantumRole.PRIMARY, QuantumPurpose.SELF_PAY, entry.signingPublicKey, entry.requestHash, sig))
+                check(boc.size in 1..MAX_MESSAGE && verifyPayment(entry, sig))
                 TosQuantumSelfPayIdentity.preflightOrdinaryBoc(boc, MAX_MESSAGE)
                 check(BagOfCells(boc).roots.single().hash() == BagOfCells(message(entry, sig)).roots.single().hash())
             }

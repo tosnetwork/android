@@ -26,6 +26,17 @@ class QuantumRecoveryPhraseScreen : BaseFragment(R.layout.fragment_init_quantum_
         val words = view.findViewById<PhraseWords>(R.id.words)
         val profileView = view.findViewById<TextView>(R.id.network_profile)
         val button = view.findViewById<Button>(R.id.button)
+        val algorithmButton = view.findViewById<Button>(R.id.select_primary_algorithm)
+        if (initViewModel.canChooseCreationContract) {
+            algorithmButton.visibility = View.VISIBLE
+            algorithmButton.setText(initViewModel.creationContract.descriptionResource())
+            algorithmButton.setOnClickListener {
+                chooseSelfPayContract(requireContext()) { contract ->
+                    initViewModel.creationContract = contract
+                    algorithmButton.setText(contract.descriptionResource())
+                }
+            }
+        }
         var revealed = false
         var profileAvailable = false
         button.isEnabled = false
@@ -49,6 +60,7 @@ class QuantumRecoveryPhraseScreen : BaseFragment(R.layout.fragment_init_quantum_
         }
         button.setOnClickListener {
             if (!revealed) {
+                algorithmButton.isEnabled = false
                 button.isEnabled = false
                 viewLifecycleOwner.lifecycleScope.launch {
                     try {
@@ -65,7 +77,10 @@ class QuantumRecoveryPhraseScreen : BaseFragment(R.layout.fragment_init_quantum_
                         android.widget.Toast.makeText(requireContext(),
                             R.string.quantum_backup_phrase_unlock_failed, android.widget.Toast.LENGTH_LONG).show()
                     } finally {
-                        if (isAdded) button.isEnabled = profileAvailable
+                        if (isAdded) {
+                            button.isEnabled = profileAvailable
+                            algorithmButton.isEnabled = !revealed
+                        }
                     }
                 }
             } else {

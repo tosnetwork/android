@@ -6,7 +6,7 @@ import android.system.Os
 import android.system.OsConstants
 import network.tos.blockchain.ton.contract.*
 import network.tos.security.pq.QuantumCrypto
-import network.tos.security.pq.QuantumPurpose
+import network.tos.security.pq.rescuePurpose
 import network.tos.security.pq.QuantumRole
 import org.ton.boc.BagOfCells
 import org.ton.cell.buildCell
@@ -59,9 +59,9 @@ internal class QuantumRecoveryControlJournal(
             if (configure) check(before.seqno < 0xffffffffL)
             val authority = before.authority
             return QuantumSelfPayState(if (configure) QuantumSelfPayAuthority(authority.globalId, authority.namespace,
-                authority.primaryKey, authority.rescueKey, QuantumPolicy.REQUIRED) else authority,
+                authority.primaryKey, authority.rescueKey, QuantumPolicy.REQUIRED, authority.contract) else authority,
                 before.walletId, before.seqno + if (configure) 1 else 0,
-                if (configure) before.retired else before.retired or 2, before.epoch + 1u, 0u, 0u)
+                if (configure) before.retired else before.retired or (1 shl authority.contract.suite), before.epoch + 1u, 0u, 0u)
         }
         init {
             TosQuantumSelfPayIdentity.preflightOrdinaryBoc(stateBytes, 32768)
@@ -75,7 +75,7 @@ internal class QuantumRecoveryControlJournal(
                 decoded.deadline - 1)
             require(rebuilt.request.hash() == decoded.cell.hash())
             if (phase in setOf(Phase.SIGNED, Phase.SUBMITTING, Phase.UNKNOWN, Phase.COMPLETED)) {
-                check(QuantumCrypto.verify(QuantumRole.RESCUE, QuantumPurpose.SELF_PAY,
+                check(QuantumCrypto.verify(QuantumRole.RESCUE, state.authority.contract.rescuePurpose,
                     state.authority.rescueKey, requestHash, signatureBytes)) { "Stored recovery signature mismatch" }
             } else require(signatureBytes.isEmpty())
             if (phase in setOf(Phase.SUBMITTING, Phase.UNKNOWN, Phase.COMPLETED)) QuantumRecoveryControlApproval.decode(approvalBytes).requireBound(this)

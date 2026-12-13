@@ -7,10 +7,14 @@ import org.ton.cell.Cell
 import org.ton.cell.CellType
 import org.ton.cell.buildCell
 
-/** Self-pay v1 codecs. Decoding is not an authenticated account or policy proof. */
+enum class SelfPayContract(val version: Int, val suite: Int, val keySize: Int, val signatureSize: Int) {
+    V1(1, 1, 1312, 2420), V2(2, 6, 2592, 4627), V3(3, 5, 1952, 3309)
+}
+
+/** Self-pay codecs. Decoding is not an authenticated account or policy proof. */
 class QuantumSelfPayAuthority(
     val globalId: Int, namespace: ByteArray, primaryKey: ByteArray, rescueKey: ByteArray,
-    val policy: QuantumPolicy = QuantumPolicy.READY
+    val policy: QuantumPolicy = QuantumPolicy.READY, val contract: SelfPayContract = SelfPayContract.V1
 ) {
     private val namespaceBytes = namespace.copyOf()
     private val primaryBytes = primaryKey.copyOf()
@@ -18,9 +22,9 @@ class QuantumSelfPayAuthority(
     val namespace: ByteArray get() = namespaceBytes.copyOf()
     val primaryKey: ByteArray get() = primaryBytes.copyOf()
     val rescueKey: ByteArray get() = rescueBytes.copyOf()
-    init { require(namespace.size == 32 && primaryKey.size == 1312 && rescueKey.size == 32) }
+    init { require(namespace.size == 32 && primaryKey.size == contract.keySize && rescueKey.size == 32) }
     val cell: Cell = buildCell {
-        storeUInt(1, 8); storeInt(globalId, 32); storeBytes(namespaceBytes); storeUInt(1, 8)
+        storeUInt(contract.version, 8); storeInt(globalId, 32); storeBytes(namespaceBytes); storeUInt(contract.suite, 8)
         storeRef(TosPqWallet.byteChain(primaryBytes)); storeBytes(rescueBytes); storeUInt(policy.id, 8)
     }
     val hash: ByteArray get() = cell.hash().toByteArray()
@@ -30,15 +34,16 @@ class QuantumSelfPayAuthority(
             ordinary(cell)
             val s = cell.beginParse()
             require(s.remainingBits == 568 && s.refs.size == 1) { "Self-pay authority shape" }
-            require(s.loadUInt(8).toInt() == 1)
+            val version = s.loadUInt(8).toInt()
+            val contract = requireNotNull(SelfPayContract.entries.singleOrNull { it.version == version }) { "Unknown wallet contract version" }
             val globalId = s.loadInt(32).toInt()
             val namespace = s.loadBits(256).toByteArray()
-            require(s.loadUInt(8).toInt() == 1) { "Unsupported daily suite" }
-            val primary = bytes(s.loadRef(), 1312)
+            require(s.loadUInt(8).toInt() == contract.suite) { "Wallet version and suite mismatch" }
+            val primary = bytes(s.loadRef(), contract.keySize)
             val rescue = s.loadBits(256).toByteArray()
             val policyId = s.loadUInt(8).toInt()
             val policy = QuantumPolicy.entries.single { it.id == policyId }
-            return QuantumSelfPayAuthority(globalId, namespace, primary, rescue, policy)
+            return QuantumSelfPayAuthority(globalId, namespace, primary, rescue, policy, contract)
         }
 
         internal fun ordinary(cell: Cell) {
@@ -69,9 +74,9 @@ class QuantumSelfPayState(
     val retired: Int = 0, val epoch: ULong = 0u, val primaryNonce: ULong = 0u,
     val rescueNonce: ULong = 0u
 ) {
-    init { require(walletId in 0..0xffffffffL && seqno in 0..0xffffffffL && retired and 2.inv() == 0) }
+    init { require(walletId in 0..0xffffffffL && seqno in 0..0xffffffffL && retired and (1 shl authority.contract.suite).inv() == 0) }
     val cell: Cell = buildCell {
-        storeUInt(1, 8); storeUInt(seqno, 32); storeUInt(walletId, 32); storeUInt(retired, 16)
+        storeUInt(authority.contract.version, 8); storeUInt(seqno, 32); storeUInt(walletId, 32); storeUInt(retired, 16)
         storeUInt(BigInteger(epoch.toString()), 64); storeUInt(BigInteger(primaryNonce.toString()), 64)
         storeUInt(BigInteger(rescueNonce.toString()), 64); storeRef(authority.cell)
     }
@@ -80,21 +85,27 @@ class QuantumSelfPayState(
             QuantumSelfPayAuthority.ordinary(cell)
             val s = cell.beginParse()
             require(s.remainingBits == 280 && s.refs.size == 1) { "Self-pay state shape" }
-            require(s.loadUInt(8).toInt() == 1)
+            val version = s.loadUInt(8).toInt()
             val seqno = s.loadUInt(32).toLong()
             val walletId = s.loadUInt(32).toLong()
             val retired = s.loadUInt(16).toInt()
             val epoch = s.loadUInt(64).toString().toULong()
             val primary = s.loadUInt(64).toString().toULong()
             val rescue = s.loadUInt(64).toString().toULong()
-            return QuantumSelfPayState(QuantumSelfPayAuthority.parse(s.loadRef()), walletId, seqno, retired, epoch, primary, rescue)
+            val authority = QuantumSelfPayAuthority.parse(s.loadRef())
+            require(authority.contract.version == version) { "State and authority version mismatch" }
+            return QuantumSelfPayState(authority, walletId, seqno, retired, epoch, primary, rescue)
         }
     }
 }
 
 /** Birth identity must remain in backup after same-address key rotation. */
 class TosQuantumSelfPayWallet(val initialAuthority: QuantumSelfPayAuthority, val walletId: Long = 0) {
-    val code: Cell = TosQuantumSelfPayCode.wallet
+    val code: Cell = when (initialAuthority.contract) {
+        SelfPayContract.V1 -> TosQuantumSelfPayCode.wallet
+        SelfPayContract.V2 -> TosQuantumSelfPayCode.walletV2
+        SelfPayContract.V3 -> TosQuantumSelfPayCode.walletV3
+    }
     val initialData = QuantumSelfPayState(initialAuthority, walletId).cell
     val stateInit = TosPqWallet.stateInit(code, initialData)
     val address = AddrStd(0, stateInit.hash())
@@ -102,7 +113,7 @@ class TosQuantumSelfPayWallet(val initialAuthority: QuantumSelfPayAuthority, val
     fun readState(account: AddrStd, code: Cell, data: Cell): QuantumSelfPayState {
         require(account == address && code.hash() == this.code.hash()) { "Wallet identity mismatch" }
         val state = QuantumSelfPayState.parse(data)
-        require(state.walletId == walletId && state.authority.globalId == initialAuthority.globalId &&
+        require(state.authority.contract == initialAuthority.contract && state.walletId == walletId && state.authority.globalId == initialAuthority.globalId &&
             state.authority.namespace.contentEquals(initialAuthority.namespace)) { "Wallet network or ID changed" }
         return state
     }
@@ -130,9 +141,14 @@ class TosQuantumSelfPayRequest(
     wallet: AddrStd, state: QuantumSelfPayState, val role: QuantumAuthRole,
     validUntil: Long, action: QuantumSelfPayAction, provenTime: Long, primaryPolicy: Cell? = null
 ) {
+    private val contract = state.authority.contract
     val request: Cell
     val digest: ByteArray get() = request.hash().toByteArray()
-    val context: String get() = if (role == QuantumAuthRole.PRIMARY) "TOS-QSP-MLDSA44-v1" else "TOS-QSP-SLH128S-v1"
+    val context: String get() = if (role == QuantumAuthRole.RESCUE) "TOS-QSP-SLH128S-v${contract.version}" else when (contract) {
+        SelfPayContract.V1 -> "TOS-QSP-MLDSA44-v1"
+        SelfPayContract.V2 -> "TOS-QSP-MLDSA87-v2"
+        SelfPayContract.V3 -> "TOS-QSP-MLDSA65-v3"
+    }
     init {
         require(wallet.workchainId == 0 && wallet.anycast.value == null)
         require(provenTime in 0..0xffffffffL && validUntil in 0..0xffffffffL && validUntil - provenTime in 1..3600)
@@ -150,10 +166,10 @@ class TosQuantumSelfPayRequest(
                 kind = 1; payload = buildCell { storeUInt(0x434f4e46, 32); storeUInt(2, 2) }
             }
             QuantumSelfPayAction.LockPrimary -> {
-                kind = 3; payload = buildCell { storeUInt(0x4c4f434b, 32); storeUInt(1, 8) }
+                kind = 3; payload = buildCell { storeUInt(0x4c4f434b, 32); storeUInt(contract.suite, 8) }
             }
             is QuantumSelfPayAction.Migrate -> {
-                require(action.successor.globalId == state.authority.globalId &&
+                require(action.successor.contract == contract && action.successor.globalId == state.authority.globalId &&
                     action.successor.namespace.contentEquals(state.authority.namespace))
                 require(state.retired == 0 || action.successor.policy == QuantumPolicy.REQUIRED)
                 kind = 4; payload = buildCell { storeUInt(0x4d494752, 32); storeRef(action.successor.cell) }
@@ -165,18 +181,19 @@ class TosQuantumSelfPayRequest(
         if (kind != 0) require(role == QuantumAuthRole.RESCUE && state.epoch != ULong.MAX_VALUE)
         if (role == QuantumAuthRole.PRIMARY ||
             (action is QuantumSelfPayAction.Migrate && action.successor.policy == QuantumPolicy.READY)) {
-            TosQuantumRetirementPolicy.requirePrimary(requireNotNull(primaryPolicy) { "Eligible CP48 is required" },
-                state.authority.namespace, provenTime)
+            val policy = requireNotNull(primaryPolicy) { "Eligible CP48 is required" }
+            if (contract == SelfPayContract.V1) TosQuantumRetirementPolicy.requirePrimary(policy, state.authority.namespace, provenTime)
+            else TosQuantumRetirementPolicy.requireNetwork(policy, state.authority.namespace)
         }
         request = buildCell {
-            storeUInt(0x51535031, 32); storeInt(state.authority.globalId, 32); storeBytes(state.authority.namespace)
+            storeUInt(0x51535030 + contract.version, 32); storeInt(state.authority.globalId, 32); storeBytes(state.authority.namespace)
             storeAddress(wallet); storeBytes(state.authority.hash); storeUInt(role.id, 8)
             storeUInt(BigInteger(state.epoch.toString()), 64); storeUInt(BigInteger(nonce.toString()), 64)
             storeUInt(validUntil, 32); storeUInt(kind, 8); storeRef(payload)
         }
     }
     fun submission(signature: ByteArray): Cell {
-        require(signature.size == role.signatureSize)
+        require(signature.size == if (role == QuantumAuthRole.PRIMARY) contract.signatureSize else role.signatureSize)
         return buildCell { storeRef(request); storeRef(TosPqWallet.byteChain(signature)) }
     }
 }
@@ -193,6 +210,7 @@ class TosQuantumSelfPayProbe(
     val digest: ByteArray get() = buildCell { storeUInt(0x51505031, 32); storeBytes(code.hash().toByteArray()); storeRef(immutable) }.hash().toByteArray()
     init {
         require(wallet.workchainId == 0 && wallet.anycast.value == null)
+        require(authority.contract == SelfPayContract.V1) { "Unsupported probe contract version" }
         require(challenge.size == 32 && challenge.any { it != 0.toByte() })
         require(provenTime in 0..0xffffffffL && validUntil in 0..0xffffffffL && validUntil - provenTime in 1..3600)
         immutable = buildCell {

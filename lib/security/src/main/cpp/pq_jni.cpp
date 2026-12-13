@@ -35,7 +35,7 @@ Java_network_tos_security_pq_PqNative_verify(JNIEnv *e,jobject,jint a,jbyteArray
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_network_tos_security_pq_QuantumNative_publicKey(JNIEnv *e,jobject,jint role,jbyteArray seed) {
  const size_t n=tos_quantum_public_key_size(role); if(!n) return nullptr;
- auto s=bytes(e,seed,48); std::array<uint8_t,1312> pk{};
+ auto s=bytes(e,seed,48); std::vector<uint8_t> pk(n);
  int rc=tos_quantum_public_key(role,s.data(),s.size(),pk.data(),n);
  tos_pq_clear(s.data(),s.size()); return rc?nullptr:out(e,pk.data(),n);
 }
@@ -50,7 +50,7 @@ Java_network_tos_security_pq_QuantumNative_sign(JNIEnv *e,jobject,jint role,jint
 }
 extern "C" JNIEXPORT jboolean JNICALL
 Java_network_tos_security_pq_QuantumNative_verify(JNIEnv *e,jobject,jint role,jint purpose,jbyteArray key,jbyteArray digest,jbyteArray signature) {
- auto pk=bytes(e,key,1312),d=bytes(e,digest,32),s=bytes(e,signature,7856);
+ auto pk=bytes(e,key,tos_quantum_public_key_size(role)),d=bytes(e,digest,32),s=bytes(e,signature,7856);
  return tos_quantum_verify(role,purpose,pk.data(),pk.size(),d.data(),d.size(),s.data(),s.size())==1;
 }
 static bool state_u32(jlong value) { return value>=0 && (uint64_t)value<=UINT32_MAX; }
@@ -108,7 +108,7 @@ Java_network_tos_security_pq_QuantumKdfNative_derive(JNIEnv* e,jobject,jint mate
  std::array<uint8_t,48> result{};
  if(e->ExceptionCheck()||m.size()!=32||n.size()!=32||!state_u32(account)||!state_u32(generation)||
     (material==3 ? t.size()!=32 : tree!=nullptr)) {tos_pq_clear(m.data(),m.size());return nullptr;}
- size_t size=material==1?32:48;
+ size_t size=(material==1 || material==5 || material==6)?32:48;
  int rc=tos_quantum_derive_and_wipe(material,m.data(),m.size(),n.data(),globalId,(uint32_t)account,(uint32_t)generation,material==3?t.data():nullptr,result.data(),size);
  auto output=rc==0?out(e,result.data(),size):nullptr;
  tos_pq_clear(m.data(),m.size());tos_pq_clear(result.data(),result.size());return output;

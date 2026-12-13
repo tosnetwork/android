@@ -39,6 +39,19 @@ class TosRpcClientFailureTest {
     }
 
     @Test
+    fun `history requires an explicit transactions array`() {
+        val rpc = client()
+        for (body in listOf("{}", """{"result":{}}""", """{"result":{"transactions":null}}""")) {
+            enqueue(body)
+            assertThrows(TosRpcException::class.java) { rpc.callArray("getTransactions") }
+        }
+        for (body in listOf("""{"result":[]}""", """{"result":{"transactions":[]}}""")) {
+            enqueue(body)
+            assertEquals(0, rpc.callArray("getTransactions").length())
+        }
+    }
+
+    @Test
     fun `timeout fails and next request reconnects`() {
         enqueue("""{"result":{}}""", delayMillis = 300)
         assertThrows(Exception::class.java) { client(timeoutMillis = 50).callObject("test") }
