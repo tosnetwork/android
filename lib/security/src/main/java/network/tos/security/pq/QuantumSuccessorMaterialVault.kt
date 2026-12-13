@@ -59,7 +59,7 @@ class QuantumSuccessorMaterialVault(private val prefs: SharedPreferences) {
                 birth.toBoc(), BagOfCells(authority.cell).toByteArray(), roles)
             QuantumBackupPayload.parseUnverified(plaintext).use {
                 it.validateIdentity(authority.globalId, rootHash, fileHash, authority.namespace)
-                it.validateSnapshotKeys(authority.primaryKey, authority.rescueKey); it.validateProvenance()
+                it.validateSnapshotKeys(authority.primaryKey, authority.rescueKey, authority.contract); it.validateProvenance(authority.contract)
             }
             val header = header(current, rootHash, fileHash)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")

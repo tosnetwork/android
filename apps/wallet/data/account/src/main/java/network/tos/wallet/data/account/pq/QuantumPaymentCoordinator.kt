@@ -27,7 +27,7 @@ class QuantumPaymentCoordinator internal constructor(
             val record = QuantumCreationRecord.load(context, id)
             check(record.identity == entry.identity && sameProfile(record.profile, entry.profile))
             QuantumCreationCustody(context).signRegisteredPayment(id, entry.identity.wallet.initialAuthority.namespace,
-                entry.profile.globalId, entry.signingPublicKey, entry.requestHash)
+                entry.profile.globalId, entry.signingPublicKey, entry.requestHash, entry.identity.wallet.initialAuthority.contract, entry.authorization().role)
         })
     private class Job {
         private val deadline = System.nanoTime() + 60_000_000_000L
@@ -74,12 +74,12 @@ class QuantumPaymentCoordinator internal constructor(
         check(observed.balance >= token.units) { "Insufficient Token balance" }
         return@let observed
     }
-    suspend fun prepare(id: UUID, identity: TosQuantumSelfPayIdentity, intent: QuantumPaymentIntent, ttl: Long = 120): QuantumPreparedPayment = perform(identity) { job ->
+    suspend fun prepare(id: UUID, identity: TosQuantumSelfPayIdentity, intent: QuantumPaymentIntent, ttl: Long = 120, role: network.tos.blockchain.ton.contract.QuantumAuthRole = network.tos.blockchain.ton.contract.QuantumAuthRole.PRIMARY): QuantumPreparedPayment = perform(identity) { job ->
         require(ttl in 1..3600)
         val reader = QuantumAccountReader(context, relay(job), now)
-        val observation = reader.observe(id, identity, intArrayOf(8, 19, 48))
+        val observation = reader.observe(id, identity, intArrayOf(8, 19, 21, 48))
         val token = tokenProof(reader, observation, intent)
-        job.check(); QuantumPreparedPayment(observation, intent, now(), ttl, tokenObservation = token)
+        job.check(); QuantumPreparedPayment(observation, intent, now(), ttl, tokenObservation = token, role = role)
     }
     /** User consent for local signing/estimation only. This never broadcasts. */
     suspend fun authorizeAndEstimate(payment: QuantumPreparedPayment): QuantumPaymentQuote = perform(payment.identity) { job ->
@@ -120,7 +120,7 @@ class QuantumPaymentCoordinator internal constructor(
         val entry = checkNotNull(pending(QuantumPaymentOutbox(context), id, identity))
         check(entry.phase == QuantumPaymentOutbox.Phase.SIGNED) { "Query authenticated outcome before recovery" }
         val reader = QuantumAccountReader(context, relay(job), now)
-        val observation = reader.observe(id, identity, intArrayOf(8, 19, 48))
+        val observation = reader.observe(id, identity, intArrayOf(8, 19, 21, 48))
         val token = tokenProof(reader, observation, entry.intent)
         val payment = QuantumPreparedPayment(observation, entry.intent, now(), 1, entry, token)
         job.check()

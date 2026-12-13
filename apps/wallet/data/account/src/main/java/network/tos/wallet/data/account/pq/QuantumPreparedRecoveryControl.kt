@@ -29,7 +29,7 @@ class QuantumPreparedRecoveryControl internal constructor(
     init {
         require(now in 1..0xffffffffL && ttl in 1..3600)
         observation.requireFresh(now)
-        QuantumSelfPayNetwork.requireRecoveryBase(observation.network, profile.globalId, now)
+        QuantumSelfPayNetwork.requireRecoveryBase(observation.network, profile.globalId, now, identity.wallet.initialAuthority.contract)
         observation.network.requireSameCheckpoint(observation.proof)
         // Rebind from native proof, rather than trusting a caller-provided Snapshot.
         val snapshot = QuantumSelfPayAccount.bind(identity, observation.proof, now, 300).snapshot(now)
@@ -51,7 +51,7 @@ class QuantumPreparedRecoveryControl internal constructor(
 
     fun requireFresh(now: Long) {
         observation.requireFresh(now)
-        QuantumSelfPayNetwork.requireRecoveryBase(observation.network, profile.globalId, now)
+        QuantumSelfPayNetwork.requireRecoveryBase(observation.network, profile.globalId, now, identity.wallet.initialAuthority.contract)
         observation.network.requireSameCheckpoint(observation.proof)
         check(now in 1 until expiresAt) { "Recovery control expired" }
     }
@@ -62,7 +62,7 @@ class QuantumPreparedRecoveryControl internal constructor(
         requireFresh(now)
         require(fresh.id == walletId && fresh.identity == identity && sameProfile(fresh.profile, profile))
         fresh.requireFresh(now)
-        QuantumSelfPayNetwork.requireRecoveryBase(fresh.network, profile.globalId, now)
+        QuantumSelfPayNetwork.requireRecoveryBase(fresh.network, profile.globalId, now, identity.wallet.initialAuthority.contract)
         fresh.network.requireSameCheckpoint(fresh.proof)
         val state = (QuantumSelfPayAccount.bind(identity, fresh.proof, now, 300).snapshot(now).status
             as? QuantumSelfPayAccount.Status.Active)?.state ?: error("Recovery control account changed")

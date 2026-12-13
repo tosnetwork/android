@@ -21,6 +21,34 @@ class TosQuantumSelfPayTest {
         storeBytes(hex("5e4380aedc95f8cb72de55f7506de0269b47c03ad1d1ed0e5184c332544262c0"))
     }
 
+    @Test fun allContractVersionsMatchNativeRestoreAndPaymentVectors() {
+        val stream = requireNotNull(javaClass.classLoader?.getResourceAsStream("self-pay-v17/restore.json"))
+        val vectors = Json.parseToJsonElement(stream.bufferedReader().use { it.readText() }).jsonArray
+        for (row in vectors.map { it.jsonObject }) {
+            fun field(name: String) = row.getValue(name).jsonPrimitive.content
+            val contract = SelfPayContract.entries.single { it.version == field("version").toInt() }
+            assertEquals(field("suite").toInt(), contract.suite)
+            val namespace = ByteArray(32) { 0x42 }
+            val authority = QuantumSelfPayAuthority(42, namespace, hex(field("primary")), hex(field("rescue")), contract = contract)
+            val wallet = TosQuantumSelfPayWallet(authority)
+            assertArrayEquals(hex(field("authority")), authority.hash)
+            assertArrayEquals(hex(field("code_hash")), wallet.code.hash().toByteArray())
+            assertArrayEquals(hex(field("address").substringAfter(':')), wallet.address.address.toByteArray())
+            val expectedInit = org.ton.boc.BagOfCells(hex(field("state_init_boc"))).roots.single()
+            assertEquals(expectedInit, wallet.stateInit)
+            val identity = TosQuantumSelfPayIdentity(wallet)
+            assertEquals(identity, TosQuantumSelfPayIdentity.fromBoc(identity.toBoc()))
+            val cp48 = buildCell {
+                storeUInt(0xa1, 8); storeBytes(namespace); storeUInt(0, 64); storeUInt(0, 16); storeBit(false)
+                storeBytes(hex("5e4380aedc95f8cb72de55f7506de0269b47c03ad1d1ed0e5184c332544262c0"))
+            }
+            val request = TosQuantumSelfPayRequest(wallet.address, QuantumSelfPayState(authority), QuantumAuthRole.PRIMARY,
+                1900000000L, QuantumSelfPayAction.Execute(Cell.empty()), 1899999999L, cp48)
+            assertArrayEquals(hex(field("request_hash")), request.digest)
+            QuantumStoredSelfPayRequest.parse(request.request).requireIdentity(identity)
+        }
+    }
+
     @Test fun readyMigrationAndPrimaryRequireEligiblePolicyWhileRequiredRescueDoesNot() {
         val wallet = wallet()
         val state = QuantumSelfPayState(authority())

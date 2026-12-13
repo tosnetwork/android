@@ -7,7 +7,7 @@ import org.ton.cell.Cell
 
 /** Strict QSP1 decoding only. A decoded request never establishes custody or chain authentication. */
 class QuantumStoredSelfPayRequest private constructor(
-    val cell: Cell, val globalId: Int, namespace: ByteArray, val wallet: AddrStd,
+    val cell: Cell, val contract: SelfPayContract, val globalId: Int, namespace: ByteArray, val wallet: AddrStd,
     authorityHash: ByteArray, val role: QuantumAuthRole, val epoch: ULong, val nonce: ULong,
     val deadline: Long, val kind: Int, val executeActions: Cell?,
 ) {
@@ -16,7 +16,7 @@ class QuantumStoredSelfPayRequest private constructor(
     val namespace: ByteArray get() = namespaceBytes.copyOf()
     val authorityHash: ByteArray get() = authorityBytes.copyOf()
     fun requireIdentity(identity: TosQuantumSelfPayIdentity) {
-        require(wallet == identity.address && globalId == identity.wallet.initialAuthority.globalId &&
+        require(contract == identity.wallet.initialAuthority.contract && wallet == identity.address && globalId == identity.wallet.initialAuthority.globalId &&
             namespaceBytes.contentEquals(identity.wallet.initialAuthority.namespace)) { "Stored authorization identity mismatch" }
     }
     companion object {
@@ -29,7 +29,8 @@ class QuantumStoredSelfPayRequest private constructor(
             val s = cell.beginParse()
             // QSP1: 32+32+256+267+256+8+64+64+32+8 bits, one action-payload reference.
             require(s.remainingBits == 1019 && s.refs.size == 1) { "Stored request shape" }
-            require(s.loadUInt(32).toLong() == 0x51535031L) { "Stored request magic" }
+            val magic = s.loadUInt(32).toLong()
+            val contract = requireNotNull(SelfPayContract.entries.singleOrNull { magic == 0x51535030L + it.version }) { "Stored request magic" }
             val globalId = s.loadInt(32).toInt(); val namespace = s.loadBits(256).toByteArray()
             val wallet = s.loadAddress() as? AddrStd ?: error("Stored request needs a standard address")
             require(wallet.workchainId == 0 && wallet.anycast.value == null)
@@ -54,18 +55,18 @@ class QuantumStoredSelfPayRequest private constructor(
                 }
                 3 -> {
                     require(role == QuantumAuthRole.RESCUE && epoch != ULong.MAX_VALUE)
-                    require(p.remainingBits == 40 && p.refs.isEmpty() && p.loadUInt(32).toLong() == 0x4c4f434bL && p.loadUInt(8).toInt() == 1)
+                    require(p.remainingBits == 40 && p.refs.isEmpty() && p.loadUInt(32).toLong() == 0x4c4f434bL && p.loadUInt(8).toInt() == contract.suite)
                 }
                 4 -> {
                     require(role == QuantumAuthRole.RESCUE && epoch != ULong.MAX_VALUE)
                     require(p.remainingBits == 32 && p.refs.size == 1 && p.loadUInt(32).toLong() == 0x4d494752L)
                     val successor = QuantumSelfPayAuthority.parse(p.loadRef())
-                    require(successor.globalId == globalId && successor.namespace.contentEquals(namespace))
+                    require(successor.contract == contract && successor.globalId == globalId && successor.namespace.contentEquals(namespace))
                 }
                 else -> error("Unsupported stored self-pay request kind")
             }
             require(p.remainingBits == 0 && p.refsPosition == p.refs.size) { "Stored payload tail" }
-            return QuantumStoredSelfPayRequest(cell, globalId, namespace, wallet, authority, role, epoch, nonce, deadline, kind, actions)
+            return QuantumStoredSelfPayRequest(cell, contract, globalId, namespace, wallet, authority, role, epoch, nonce, deadline, kind, actions)
         }
     }
 }

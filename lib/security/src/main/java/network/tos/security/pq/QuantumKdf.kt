@@ -7,7 +7,7 @@ internal object QuantumKdfNative {
 
 /** Native master input only. Derivation neither establishes independent custody nor restores a fee journal. */
 object QuantumKdf {
-    enum class Material(val id: Int) { PRIMARY(1), RESCUE(2), FEE(3) }
+    enum class Material(val id: Int) { PRIMARY(1), RESCUE(2), FEE(3), PRIMARY65(5), PRIMARY87(6) }
     fun deriveAndWipe(material: Material, master: ByteArray, network: ByteArray, globalId: Int,
                       account: Long, generation: Long, tree: ByteArray? = null): ByteArray {
         try {

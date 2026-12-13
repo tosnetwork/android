@@ -1,5 +1,6 @@
 package network.tos.security.pq
 
+import network.tos.blockchain.ton.contract.SelfPayContract
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
@@ -47,22 +48,23 @@ internal class QuantumBackupPayload private constructor(
         birth.requireNetwork(globalId, namespace)
         TosQuantumSelfPayIdentity.preflightOrdinaryBoc(authorityBoc, 16384)
         val snapshot = QuantumSelfPayAuthority.parse(BagOfCells(authorityBoc).roots.single())
-        require(snapshot.globalId == globalId && MessageDigest.isEqual(snapshot.namespace, namespace)) {
+        require(snapshot.contract == birth.wallet.initialAuthority.contract && snapshot.globalId == globalId && MessageDigest.isEqual(snapshot.namespace, namespace)) {
             "Backup authority belongs to another network"
         }
         return FileIdentity(birth, snapshot)
     }
 
     /** Snapshot identity, provenance and fresh chain-role checks are still required separately. */
-    fun validateSnapshotKeys(primary: ByteArray, rescue: ByteArray) {
-        require(primary.size == QuantumRole.PRIMARY.publicKeySize && rescue.size == QuantumRole.RESCUE.publicKeySize)
+    fun validateSnapshotKeys(primary: ByteArray, rescue: ByteArray, contract: SelfPayContract = SelfPayContract.V1) {
+        require(primary.size == contract.keySize && rescue.size == QuantumRole.RESCUE.publicKeySize)
         for (entry in roles) {
             val role = when (entry.role) {
                 1 -> QuantumRole.PRIMARY
                 2 -> QuantumRole.RESCUE
                 else -> throw IllegalArgumentException("Unsupported backup role")
             }
-            val derived = QuantumCrypto.publicKey(role, entry.seed)
+            val derived = if (role == QuantumRole.PRIMARY) QuantumCrypto.primaryPublicKey(contract.primarySuite, entry.seed)
+                else QuantumCrypto.publicKey(role, entry.seed)
             val expected = if (role == QuantumRole.PRIMARY) primary else rescue
             require(MessageDigest.isEqual(derived, expected) &&
                 MessageDigest.isEqual(MessageDigest.getInstance("SHA-256").digest(derived), entry.publicKeyHash)) {
@@ -72,7 +74,7 @@ internal class QuantumBackupPayload private constructor(
     }
 
     /** Source-to-seed mapping only, never a live authority or signing capability. */
-    fun validateProvenance() {
+    fun validateProvenance(contract: SelfPayContract = SelfPayContract.V1) {
         for (entry in roles) {
             if (entry.sourceProfile == 1) continue
             var master = ByteArray(0)
@@ -99,7 +101,7 @@ internal class QuantumBackupPayload private constructor(
                     else -> throw IllegalArgumentException("Unsupported backup source profile")
                 }
                 val material = when (entry.role) {
-                    1 -> QuantumKdf.Material.PRIMARY
+                    1 -> contract.primaryMaterial
                     2 -> QuantumKdf.Material.RESCUE
                     else -> throw IllegalArgumentException("Unsupported backup role")
                 }

@@ -1,5 +1,6 @@
 package network.tos.security.pq
 
+import network.tos.blockchain.ton.contract.SelfPayContract
 import android.content.SharedPreferences
 import android.util.Base64
 import java.nio.ByteBuffer
@@ -16,9 +17,12 @@ import org.ton.mnemonic.Mnemonic
  * Separate rescue custody requires storing its record on the independent device. No fee state is stored here. */
 class QuantumSeedVault(private val prefs: SharedPreferences) {
     enum class MasterProfile { NATIVE_MNEMONIC, RAW_MASTER_32 }
-    class Context(network: ByteArray, val globalId: Int, val account: Long, val generation: Long) {
+    class Context(network: ByteArray, val globalId: Int, val account: Long, val generation: Long, val contract: SelfPayContract = SelfPayContract.V1) {
         private val tag = network.copyOf()
         init { require(tag.size == 32 && account in 0..0xffffffffL && generation in 0..0xffffffffL) }
+        fun publicKey(role: QuantumRole, seed: ByteArray): ByteArray =
+            if (role == QuantumRole.PRIMARY) QuantumCrypto.primaryPublicKey(contract.primarySuite, seed)
+            else QuantumCrypto.publicKey(role, seed)
         internal fun encoding(): ByteArray = ByteBuffer.allocate(44).put(tag).putInt(globalId)
             .putInt(account.toInt()).putInt(generation.toInt()).array()
     }
@@ -39,11 +43,11 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
                               expectedPublicKey: ByteArray): ByteArray {
         var seed = ByteArray(0)
         try {
-            require(inputProfile == declaredProfile && expectedPublicKey.size == role.publicKeySize)
+            require(inputProfile == declaredProfile && expectedPublicKey.size == (if (role == QuantumRole.PRIMARY) context.contract.keySize else role.publicKeySize))
             val encoded = context.encoding()
-            seed = QuantumKdf.deriveAndWipe(if (role == QuantumRole.PRIMARY) QuantumKdf.Material.PRIMARY else QuantumKdf.Material.RESCUE,
+            seed = QuantumKdf.deriveAndWipe(if (role == QuantumRole.PRIMARY) context.contract.primaryMaterial else QuantumKdf.Material.RESCUE,
                 master, encoded.copyOfRange(0, 32), context.globalId, context.account, context.generation)
-            require(QuantumCrypto.publicKey(role, seed).contentEquals(expectedPublicKey)) { "Recovered key differs from enrollment" }
+            require(context.publicKey(role, seed).contentEquals(expectedPublicKey)) { "Recovered key differs from enrollment" }
             return importAndWipe(id, role, context, wrappingKey, seed)
         } finally { master.fill(0); seed.fill(0) }
     }
@@ -54,13 +58,14 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
         try {
             val name = name(id, role)
             require(seed.size == role.seedSize && !prefs.contains(name))
-            val publicKey = QuantumCrypto.publicKey(role, seed)
+            val publicKey = context.publicKey(role, seed)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, wrappingKey)
             cipher.updateAAD(registeredAad(name))
-            val plaintext = context.encoding() + seed
+            val versioned = context.contract != SelfPayContract.V1
+            val plaintext = (if (versioned) byteArrayOf(context.contract.version.toByte()) else byteArrayOf()) + context.encoding() + seed
             val ciphertext = try { cipher.doFinal(plaintext) } finally { plaintext.fill(0) }
-            val record = byteArrayOf(2) + cipher.iv + ciphertext
+            val record = byteArrayOf(if (versioned) 3 else 2) + cipher.iv + ciphertext
             try {
                 check(prefs.edit().putString(name, Base64.encodeToString(record, Base64.NO_WRAP)).commit())
             } finally { ciphertext.fill(0); record.fill(0) }
@@ -76,8 +81,10 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
         try {
             require(record.isNotEmpty())
             val version = record[0].toInt()
+            require((version == 3) == (context.contract != SelfPayContract.V1)) { "Custody contract mismatch" }
             require((version == 1 && record.size == 29 + role.seedSize) ||
-                (version == 2 && record.size == 73 + role.seedSize))
+                (version == 2 && record.size == 73 + role.seedSize) ||
+                (version == 3 && record.size == 74 + role.seedSize))
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, wrappingKey, GCMParameterSpec(128, record.copyOfRange(1, 13)))
             cipher.updateAAD(if (version == 1) aad(name, context) else registeredAad(name))
@@ -87,19 +94,21 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
                     require(plaintext.size == role.seedSize)
                     body(plaintext)
                 } else {
-                    require(plaintext.size == 44 + role.seedSize)
+                    val offset = if (version == 3) 1 else 0
+                    require(plaintext.size == offset + 44 + role.seedSize)
+                    if (version == 3) require(plaintext[0].toInt() == context.contract.version)
                     val expected = context.encoding()
                     val count = if (registered) 36 else 44 // Network/globalID always bind; derivation is authenticated ciphertext.
-                    if (!java.security.MessageDigest.isEqual(plaintext.copyOfRange(0, count), expected.copyOfRange(0, count)))
+                    if (!java.security.MessageDigest.isEqual(plaintext.copyOfRange(offset, offset + count), expected.copyOfRange(0, count)))
                         throw javax.crypto.AEADBadTagException("Quantum custody context mismatch")
-                    val seed = plaintext.copyOfRange(44, plaintext.size)
+                    val seed = plaintext.copyOfRange(offset + 44, plaintext.size)
                     try { body(seed) } finally { seed.fill(0) }
                 }
             } finally { plaintext.fill(0) }
         } finally { record.fill(0) }
     }
     fun publicKey(id: String, role: QuantumRole, context: Context, wrappingKey: SecretKey): ByteArray =
-        withSeed(id, role, context, wrappingKey) { QuantumCrypto.publicKey(role, it) }
+        withSeed(id, role, context, wrappingKey) { context.publicKey(role, it) }
 
     /** Original native 24-word creation only; imported/rotated roles retain their own stored provenance.
      * Caller authenticates and proves this birth/profile/current authority before and after export.
@@ -154,7 +163,7 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
                         2 -> QuantumRole.RESCUE
                         else -> throw IllegalArgumentException("Unsupported backup role")
                     }
-                    val context = Context(template.namespace, template.globalId, entry.account, entry.generation)
+                    val context = Context(template.namespace, template.globalId, entry.account, entry.generation, identity.snapshot.contract)
                     withSeed(id, role, context, wrappingKey) { seed ->
                         roles += QuantumBackupPayload.Role(entry.role, entry.account, entry.generation,
                             seed.copyOf(), entry.publicKeyHash.copyOf(), entry.sourceProfile,
@@ -164,8 +173,8 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
                 plaintext = QuantumBackupPayload.encodeUnverified(template.globalId, template.rootHash,
                     template.fileHash, template.namespace, template.birthBoc, template.authorityBoc, roles)
                 QuantumBackupPayload.parseUnverified(plaintext).use { bound ->
-                    bound.validateSnapshotKeys(primary, rescue)
-                    bound.validateProvenance()
+                    bound.validateSnapshotKeys(primary, rescue, identity.snapshot.contract)
+                    bound.validateProvenance(identity.snapshot.contract)
                 }
                 QuantumBackupCipher.encrypt(plaintext, password)
             } finally {
@@ -175,13 +184,18 @@ class QuantumSeedVault(private val prefs: SharedPreferences) {
     fun sign(id: String, role: QuantumRole, context: Context, wrappingKey: SecretKey,
              expectedPublicKey: ByteArray, purpose: QuantumPurpose, digest: ByteArray): ByteArray =
         withSeed(id, role, context, wrappingKey) {
-            QuantumCrypto.sign(role, purpose, it, expectedPublicKey, digest)
+            if (role == QuantumRole.PRIMARY && purpose == QuantumPurpose.SELF_PAY)
+                QuantumCrypto.signPrimarySelfPay(context.contract.primarySuite, it, expectedPublicKey, digest)
+            else QuantumCrypto.sign(role, purpose, it, expectedPublicKey, digest)
         }
     /** V2 resolves derivation from authenticated encrypted custody; v1 is restricted to original 0/0. */
     fun signRegistered(id: String, role: QuantumRole, network: ByteArray, globalId: Int, wrappingKey: SecretKey,
-                       expectedPublicKey: ByteArray, purpose: QuantumPurpose, digest: ByteArray): ByteArray =
-        withCustody(id, role, Context(network, globalId, 0, 0), wrappingKey, true) {
-            QuantumCrypto.sign(role, purpose, it, expectedPublicKey, digest)
+                       expectedPublicKey: ByteArray, purpose: QuantumPurpose, digest: ByteArray,
+                       contract: SelfPayContract = SelfPayContract.V1): ByteArray =
+        withCustody(id, role, Context(network, globalId, 0, 0, contract), wrappingKey, true) {
+            if (role == QuantumRole.PRIMARY && purpose == QuantumPurpose.SELF_PAY)
+                QuantumCrypto.signPrimarySelfPay(contract.primarySuite, it, expectedPublicKey, digest)
+            else QuantumCrypto.sign(role, purpose, it, expectedPublicKey, digest)
         }
     companion object { private val writerLock = Any() }
 }

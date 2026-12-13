@@ -108,7 +108,7 @@ Java_network_tos_security_pq_QuantumKdfNative_derive(JNIEnv* e,jobject,jint mate
  std::array<uint8_t,48> result{};
  if(e->ExceptionCheck()||m.size()!=32||n.size()!=32||!state_u32(account)||!state_u32(generation)||
     (material==3 ? t.size()!=32 : tree!=nullptr)) {tos_pq_clear(m.data(),m.size());return nullptr;}
- size_t size=material==1?32:48;
+ size_t size=(material==1 || material==5 || material==6)?32:48;
  int rc=tos_quantum_derive_and_wipe(material,m.data(),m.size(),n.data(),globalId,(uint32_t)account,(uint32_t)generation,material==3?t.data():nullptr,result.data(),size);
  auto output=rc==0?out(e,result.data(),size):nullptr;
  tos_pq_clear(m.data(),m.size());tos_pq_clear(result.data(),result.size());return output;

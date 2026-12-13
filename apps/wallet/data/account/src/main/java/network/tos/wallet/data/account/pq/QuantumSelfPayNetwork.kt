@@ -1,5 +1,7 @@
 package network.tos.wallet.data.account.pq
 
+import network.tos.blockchain.ton.contract.SelfPayContract
+
 import network.tos.blockchain.ton.contract.QuantumSelfPayAuthority
 import network.tos.blockchain.ton.contract.TosQuantumRetirementPolicy
 import network.tos.blockchain.ton.contract.TosQuantumSelfPayIdentity
@@ -16,14 +18,14 @@ import org.ton.cell.CellType
  */
 class QuantumSelfPayNetwork private constructor(
     val globalId: Int, namespace: ByteArray, private val proof: QuantumVerifiedRead,
-    private val policy: Cell, private val maximumAge: Long
+    private val policy: Cell, private val maximumAge: Long, private val profile: SelfPayContract
 ) {
     private val namespaceBytes = namespace.copyOf()
     val namespace: ByteArray get() = namespaceBytes.copyOf()
 
     fun requireFresh(now: Long) {
         proof.requireLive(now, maximumAge)
-        TosQuantumRetirementPolicy.requirePrimary(policy, namespaceBytes, policyTime(proof, now))
+        if (profile == SelfPayContract.V1) TosQuantumRetirementPolicy.requirePrimary(policy, namespaceBytes, policyTime(proof, now))
     }
 
     fun requireSameCheckpoint(account: QuantumVerifiedRead, now: Long) {
@@ -32,9 +34,10 @@ class QuantumSelfPayNetwork private constructor(
         proof.requireSameCheckpoint(account)
     }
 
-    fun makeIdentity(primaryKey: ByteArray, rescueKey: ByteArray, walletId: Long = 0, now: Long): TosQuantumSelfPayIdentity {
+    fun makeIdentity(primaryKey: ByteArray, rescueKey: ByteArray, walletId: Long = 0, now: Long, contract: SelfPayContract = profile): TosQuantumSelfPayIdentity {
         requireFresh(now)
-        val authority = QuantumSelfPayAuthority(globalId, namespaceBytes, primaryKey, rescueKey)
+        require(contract == profile)
+        val authority = QuantumSelfPayAuthority(globalId, namespaceBytes, primaryKey, rescueKey, contract = contract)
         return TosQuantumSelfPayIdentity(TosQuantumSelfPayWallet(authority, walletId))
     }
 
@@ -45,15 +48,18 @@ class QuantumSelfPayNetwork private constructor(
                 .put("config_params", JSONArray(listOf(8, 19, 48))).toString().toByteArray(Charsets.UTF_8)
         }
 
-        fun bind(proof: QuantumVerifiedRead, expectedGlobalId: Int, now: Long, maximumAge: Long): QuantumSelfPayNetwork {
+        fun bind(proof: QuantumVerifiedRead, expectedGlobalId: Int, now: Long, maximumAge: Long, contract: SelfPayContract = SelfPayContract.V1): QuantumSelfPayNetwork {
             require(maximumAge in 1..3599)
             proof.requireLive(now, maximumAge)
             fun cell(index: Int) = BagOfCells(proof.provenConfigParam(index)).roots.single()
             val version = cell(8)
             val identity = cell(19)
             val policy = cell(48)
-            val namespace = validate(version, identity, policy, expectedGlobalId, policyTime(proof, now))
-            return QuantumSelfPayNetwork(expectedGlobalId, namespace, proof, policy, maximumAge)
+            val namespace = if (contract == SelfPayContract.V1) validate(version, identity, policy, expectedGlobalId, policyTime(proof, now))
+            else validateRecovery(version, identity, policy, expectedGlobalId).also {
+                requireV17(version)
+            }
+            return QuantumSelfPayNetwork(expectedGlobalId, namespace, proof, policy, maximumAge, contract)
         }
 
         // Schema validation alone never produces an authenticated capability.
@@ -82,10 +88,18 @@ class QuantumSelfPayNetwork private constructor(
 
         /** RESCUE control is bound to the enrolled birth namespace and authenticated account.
          * It does not require a CP48 value or PRIMARY admission. */
-        internal fun requireRecoveryBase(proof: QuantumVerifiedRead, globalId: Int, now: Long) {
+        internal fun requireRecoveryBase(proof: QuantumVerifiedRead, globalId: Int, now: Long, contract: SelfPayContract = SelfPayContract.V1) {
             proof.requireLive(now, 300)
             fun cell(index: Int) = BagOfCells(proof.provenConfigParam(index)).roots.single()
-            validateRecoveryBase(cell(8), cell(19), globalId)
+            val version = cell(8)
+            validateRecoveryBase(version, cell(19), globalId)
+            if (contract != SelfPayContract.V1) requireV17(version)
+        }
+
+        private fun requireV17(version: Cell) {
+            val header = version.beginParse()
+            header.loadUInt(8)
+            if (header.loadUInt(32).toLong() < 17) throw QuantumNetworkAdmissionException("This wallet contract requires VM 17")
         }
 
         private fun validateRecoveryBase(version: Cell, identity: Cell, expectedGlobalId: Int) {

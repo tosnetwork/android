@@ -1,6 +1,7 @@
 package network.tos.security.pq
 
 import java.security.SecureRandom
+import network.tos.blockchain.ton.contract.SelfPayContract
 
 enum class QuantumRole(val id: Int, val seedSize: Int, val publicKeySize: Int, val signatureSize: Int, val entropySize: Int) {
     PRIMARY(1, 32, 1312, 2420, 32), RESCUE(2, 48, 32, 7856, 16)
@@ -14,6 +15,23 @@ enum class QuantumPrimarySuite(val id: Int, val contractVersion: Int, val public
     ML_DSA_44(1, 1, 1312, 2420),
     ML_DSA_65(5, 3, 1952, 3309),
     ML_DSA_87(6, 2, 2592, 4627)
+}
+
+val SelfPayContract.primarySuite: QuantumPrimarySuite get() = when (this) {
+    SelfPayContract.V1 -> QuantumPrimarySuite.ML_DSA_44
+    SelfPayContract.V2 -> QuantumPrimarySuite.ML_DSA_87
+    SelfPayContract.V3 -> QuantumPrimarySuite.ML_DSA_65
+}
+val SelfPayContract.primaryMaterial: QuantumKdf.Material get() = when (this) {
+    SelfPayContract.V1 -> QuantumKdf.Material.PRIMARY
+    SelfPayContract.V2 -> QuantumKdf.Material.PRIMARY87
+    SelfPayContract.V3 -> QuantumKdf.Material.PRIMARY65
+}
+
+val SelfPayContract.rescuePurpose: QuantumPurpose get() = when (this) {
+    SelfPayContract.V1 -> QuantumPurpose.SELF_PAY
+    SelfPayContract.V2 -> QuantumPurpose.SELF_PAY_V2_RESCUE
+    SelfPayContract.V3 -> QuantumPurpose.SELF_PAY_V3_RESCUE
 }
 
 internal object QuantumNative {

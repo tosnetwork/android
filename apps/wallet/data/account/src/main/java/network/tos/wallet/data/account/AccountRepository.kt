@@ -1,5 +1,9 @@
 package network.tos.wallet.data.account
 
+import network.tos.blockchain.ton.contract.SelfPayContract
+import network.tos.security.pq.primaryMaterial
+import network.tos.security.pq.primarySuite
+
 import network.tos.blockchain.ton.contract.QuantumPaymentIntent
 import network.tos.security.privacy.PrivacyNative
 import network.tos.security.privacy.PrivacyNative.Replay.PendingStatus
@@ -485,11 +489,11 @@ class AccountRepository(
     }
 
     suspend fun addNewWallet(label: Wallet.NewLabel, mnemonic: List<String>, profile: QuantumNetworkProfile,
-                             backupConfirmed: Boolean,
+                             backupConfirmed: Boolean, contract: SelfPayContract = SelfPayContract.V1,
                              onEnrollment: (UUID) -> Unit = {}): WalletEntity = withContext(Dispatchers.IO) {
         require(backupConfirmed) { "Save and confirm the recovery phrase before creating the wallet" }
         quantumCreationMutex.withLock {
-            quantumCreator(false, onEnrollment = onEnrollment).create(mnemonic, profile) { finishQuantumRegistration(it, label) }
+            quantumCreator(false, contract = contract, onEnrollment = onEnrollment).create(mnemonic, profile, contract) { finishQuantumRegistration(it, label) }
         }
     }
 
@@ -498,7 +502,8 @@ class AccountRepository(
     suspend fun restoreQuantumWallet(
         label: Wallet.NewLabel,
         mnemonic: List<String>,
-        confirmedProfile: QuantumNetworkProfile
+        confirmedProfile: QuantumNetworkProfile,
+        contract: SelfPayContract = SelfPayContract.V1
     ): WalletEntity = withContext(Dispatchers.IO) {
         quantumCreationMutex.withLock {
             require(mnemonic.size == 24 && TosV1Mnemonic.isValid(mnemonic)) { "A valid 24-word native TOS phrase is required" }
@@ -519,7 +524,7 @@ class AccountRepository(
 
             val identities = (records.values.map { it.identity } + wallets.mapNotNull { it.quantumIdentity }).distinct()
             val matchingIdentities = phraseMatchingIdentities(mnemonic, identities)
-            val matching = records.values.filter { it.identity in matchingIdentities }
+            val matching = records.values.filter { it.identity in matchingIdentities && it.identity.wallet.initialAuthority.contract == contract }
             require(matching.size <= 1) { "Phrase matches multiple local Quantum enrollments; resolve duplicate wallet data first" }
             val record = matching.singleOrNull()
             if (record != null) {
@@ -533,13 +538,13 @@ class AccountRepository(
                 if (row != null) require(row.identity == WalletIdentity.Quantum(record.identity) && row.type == Wallet.Type.Default) {
                     "Existing Quantum wallet row does not match its enrollment"
                 }
-                quantumCreator(true, ordinaryRestore = true).resume(record, mnemonic) { finishQuantumRegistration(it, label) }
+                quantumCreator(true, ordinaryRestore = true, contract = contract).resume(record, mnemonic) { finishQuantumRegistration(it, label) }
             } else {
                 require(wallets.none { row ->
                     val identity = row.quantumIdentity ?: return@none false
                     identity in matchingIdentities
                 }) { "Matching Quantum wallet has no protected enrollment record; refusing to create a duplicate" }
-                quantumCreator(false, ordinaryRestore = true).create(mnemonic, selected) { finishQuantumRegistration(it, label) }
+                quantumCreator(false, ordinaryRestore = true, contract = contract).create(mnemonic, selected, contract) { finishQuantumRegistration(it, label) }
             }
         }
     }
@@ -550,7 +555,7 @@ class AccountRepository(
     ): Set<network.tos.blockchain.ton.contract.TosQuantumSelfPayIdentity> {
         val groups = identities.groupBy { identity ->
             val authority = identity.wallet.initialAuthority
-            Pair(authority.globalId, authority.namespace.joinToString("") { "%02x".format(it.toInt() and 255) })
+            Triple(authority.contract, authority.globalId, authority.namespace.joinToString("") { "%02x".format(it.toInt() and 255) })
         }
         val matches = mutableSetOf<network.tos.blockchain.ton.contract.TosQuantumSelfPayIdentity>()
         for (group in groups.values) {
@@ -561,9 +566,9 @@ class AccountRepository(
             var rescue = ByteArray(0)
             try {
                 master = TosQuantumMnemonic.masterAndWipePassword(mnemonic, CharArray(0))
-                primary = QuantumKdf.deriveAndWipe(QuantumKdf.Material.PRIMARY, master.copyOf(), namespace, authority.globalId, 0, 0)
+                primary = QuantumKdf.deriveAndWipe(authority.contract.primaryMaterial, master.copyOf(), namespace, authority.globalId, 0, 0)
                 rescue = QuantumKdf.deriveAndWipe(QuantumKdf.Material.RESCUE, master.copyOf(), namespace, authority.globalId, 0, 0)
-                val primaryKey = QuantumCrypto.publicKey(QuantumRole.PRIMARY, primary)
+                val primaryKey = QuantumCrypto.primaryPublicKey(authority.contract.primarySuite, primary)
                 val rescueKey = QuantumCrypto.publicKey(QuantumRole.RESCUE, rescue)
                 for (identity in group) {
                     val candidate = identity.wallet.initialAuthority
@@ -583,7 +588,7 @@ class AccountRepository(
         quantumCreationMutex.withLock {
             val record = QuantumCreationRecord.load(context, id)
             val words = mnemonic ?: requireNotNull(quantumCustody.mnemonic(id)) { "Creation mnemonic is unavailable" }.toList()
-            quantumCreator(true).resume(record, words) { finishQuantumRegistration(it, label) }
+            quantumCreator(true, contract = record.identity.wallet.initialAuthority.contract).resume(record, words) { finishQuantumRegistration(it, label) }
         }
     }
 
@@ -1734,9 +1739,10 @@ class AccountRepository(
         check(hints?.isScam != true) { "Recipient is marked unsafe" }
         check(hints?.memoRequired != true || !intent.comment.isNullOrEmpty()) { "Recipient requires a comment" }
     }
-    suspend fun prepareQuantumPayment(wallet: WalletEntity, intent: network.tos.blockchain.ton.contract.QuantumPaymentIntent): network.tos.wallet.data.account.pq.QuantumPreparedPayment {
+    suspend fun prepareQuantumPayment(wallet: WalletEntity, intent: network.tos.blockchain.ton.contract.QuantumPaymentIntent,
+        role: network.tos.blockchain.ton.contract.QuantumAuthRole = network.tos.blockchain.ton.contract.QuantumAuthRole.PRIMARY): network.tos.wallet.data.account.pq.QuantumPreparedPayment {
         checkQuantumRecipient(wallet, intent)
-        return quantumPayments(wallet).prepare(UUID.fromString(wallet.id), requireNotNull(wallet.quantumIdentity), intent)
+        return quantumPayments(wallet).prepare(UUID.fromString(wallet.id), requireNotNull(wallet.quantumIdentity), intent, role = role)
     }
     /** The App must complete its existing passcode/biometry gate before this call. */
     suspend fun authorizeQuantumPayment(wallet: WalletEntity, payment: network.tos.wallet.data.account.pq.QuantumPreparedPayment): network.tos.wallet.data.account.pq.QuantumPaymentQuote {
@@ -1811,7 +1817,7 @@ class AccountRepository(
         }
     }
 
-    private fun quantumCreator(resuming: Boolean, ordinaryRestore: Boolean = false,
+    private fun quantumCreator(resuming: Boolean, ordinaryRestore: Boolean = false, contract: SelfPayContract = SelfPayContract.V1,
         onEnrollment: (UUID) -> Unit = {}): QuantumWalletCreation {
         val endpoint = TosRpcEndpoint.jsonRpcUrl(api.tosRpcEndpoint(false)).toHttpUrl()
         return QuantumWalletCreation(
@@ -1823,7 +1829,7 @@ class AccountRepository(
                         .observeEnrolled(record.id, record.identity, record.profile, intArrayOf(8, 19, 48))
                     val time = System.currentTimeMillis() / 1000
                     observed.requireFresh(time)
-                    QuantumSelfPayNetwork.bind(observed.network, record.profile.globalId, time, 300)
+                    QuantumSelfPayNetwork.bind(observed.network, record.profile.globalId, time, 300, contract)
                         .requireSameCheckpoint(observed.proof, time)
                     network.tos.wallet.data.account.pq.QuantumOrdinaryRestore.requireUsable(record.identity, observed.snapshot.status)
                 }
@@ -1835,7 +1841,7 @@ class AccountRepository(
                     val transport = QuantumProofHttpTransport(endpoint, quantumHttpClient)
                     val request = QuantumSelfPayNetwork.request(300)
                     val proof = if (resuming) session.readBound(request, now, transport) else session.enrollBound(request, now, transport)
-                    QuantumSelfPayNetwork.bind(proof, selected.globalId, System.currentTimeMillis() / 1000, 300)
+                    QuantumSelfPayNetwork.bind(proof, selected.globalId, System.currentTimeMillis() / 1000, 300, contract)
                 }
             },
             saveRecord = { it.save(context); onEnrollment(it.id) },

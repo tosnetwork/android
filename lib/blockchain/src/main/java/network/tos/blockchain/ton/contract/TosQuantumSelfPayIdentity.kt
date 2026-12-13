@@ -106,11 +106,11 @@ class TosQuantumSelfPayIdentity(val wallet: TosQuantumSelfPayWallet) {
             require(init.remainingBits == 5 && init.refs.size == 2 && init.loadUInt(5).toInt() == 6)
             val code = init.loadRef()
             QuantumSelfPayAuthority.ordinary(code)
-            require(code.hash() == TosQuantumSelfPayCode.wallet.hash()) { "Unknown Quantum wallet code" }
             val state = QuantumSelfPayState.parse(init.loadRef())
             require(state.seqno == 0L && state.epoch == 0uL && state.retired == 0 &&
                 state.primaryNonce == 0uL && state.rescueNonce == 0uL) { "Expected original deployment state" }
             val wallet = TosQuantumSelfPayWallet(state.authority, state.walletId)
+            require(code.hash() == wallet.code.hash()) { "Code and authority version mismatch" }
             require(wallet.address == expected && wallet.stateInit.hash() == stateInit.hash()) { "Quantum birth address mismatch" }
             return TosQuantumSelfPayIdentity(wallet)
         }

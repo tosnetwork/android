@@ -4,6 +4,7 @@
 import argparse
 import ctypes
 import hashlib
+import hmac
 import json
 import os
 import subprocess
@@ -26,6 +27,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     files = [
         "tos_quantum.c",
+        "tos_quantum_kdf.c",
         "mldsa65.c",
         "mldsa87.c",
         "vendor/mldsa/mldsa_native.c",
@@ -101,6 +103,7 @@ def main():
         assert verify(role, 4, key, digest, signature), row["name"]
         for purpose in (1, 2, 3, 5, 0, 6):
             assert not verify(role, purpose, key, digest, signature), (row["name"], purpose)
+    generated = 0
     for role in (1, 2):
         seed = bytes.fromhex(v["primary_seed" if role == 1 else "rescue_seed"])
         key = bytes.fromhex(v["primary_key" if role == 1 else "rescue_key"])
@@ -123,6 +126,7 @@ def main():
                 )
                 == 0
             )
+            generated += 1
             assert verify(role, purpose, key, digest, signature.raw)
             for other in set(range(1, 9)) - {purpose}:
                 assert not verify(role, other, key, digest, signature.raw)
@@ -137,12 +141,51 @@ def main():
         signature = ctypes.create_string_buffer(sig_size)
         assert lib.tos_quantum_public_key(suite, seed, len(seed), key, key_size) == 0
         assert lib.tos_quantum_sign(suite, 4, seed, 32, entropy, 32, digest, 32, signature, sig_size) == 0
+        generated += 1
         assert verify(suite, 4, key.raw, digest, signature.raw)
         assert not verify(11 - suite, 4, key.raw, digest, signature.raw)
         assert not verify(suite, 4, key.raw, bytes(32), signature.raw)
         for purpose in (1, 2, 3, 5, 6, 7):
             assert not verify(suite, purpose, key.raw, digest, signature.raw)
             assert lib.tos_quantum_sign(suite, purpose, seed, 32, entropy, 32, digest, 32, signature, sig_size) != 0
+    fixtures = root / "scripts/fixtures/self-pay-v17"
+    phrase = b"coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
+    mnemonic_entropy = hmac.digest(phrase, b"", "sha512")
+    master = hashlib.pbkdf2_hmac("sha512", mnemonic_entropy, b"TOS default seed", 100000)[:32]
+    lib.tos_quantum_derive_and_wipe.argtypes = [
+        integer, pointer, size, pointer, ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint32,
+        pointer, pointer, size,
+    ]
+    for row in json.loads((fixtures / "restore.json").read_text()):
+        for material, key_field, seed_size in ((row["suite"], "primary", 32), (2, "rescue", 48)):
+            input_master = ctypes.create_string_buffer(master, 32)
+            output = ctypes.create_string_buffer(seed_size)
+            assert lib.tos_quantum_derive_and_wipe(material, input_master, 32, bytes([0x42]) * 32,
+                                                   42, 0, 0, None, output, seed_size) == 0
+            assert input_master.raw == bytes(32)
+            expected = bytes.fromhex(row[key_field])
+            key = ctypes.create_string_buffer(len(expected))
+            assert lib.tos_quantum_public_key(material, output, seed_size, key, len(key)) == 0
+            assert key.raw == expected, (row["version"], key_field)
+    interop_digest = bytes([0x42]) * 32
+    for name, role, purpose in (
+        ("primary44", 1, 4), ("primary65", 5, 4), ("primary87", 6, 4),
+        ("rescue1", 2, 4), ("rescue2", 2, 6), ("rescue3", 2, 7),
+    ):
+        public = (fixtures / f"{name}.pk").read_bytes()
+        signed = (fixtures / f"{name}.sig").read_bytes()
+        seed = bytes([0x22]) * 48 if role == 2 else bytes([0x11]) * 32
+        derived = ctypes.create_string_buffer(len(public))
+        assert lib.tos_quantum_public_key(role, seed, len(seed), derived, len(public)) == 0
+        assert derived.raw == public, name
+        assert verify(role, purpose, public, interop_digest, signed), name
+        for other in {4, 6, 7} - {purpose}:
+            assert not verify(role, other, public, interop_digest, signed), (name, other)
+        if role != 2:
+            output = ctypes.create_string_buffer(len(signed))
+            for rescue_purpose in (6, 7):
+                assert lib.tos_quantum_sign(role, rescue_purpose, seed, 32, entropy, 32,
+                                            interop_digest, 32, output, len(output)) != 0
     # Collapse the two new domains in an isolated translation unit. The same
     # positive vector must still verify, and the wrong-domain assertion must fail.
     wrapper = (source / "tos_quantum.c").read_text()
@@ -174,6 +217,19 @@ def main():
         == 1
     )
     assert not verify(1, 5, key, digest, signature)
+    swapped = out / "swapped-rescue.c"
+    v2, v3 = "TOS-QSP-SLH128S-v2", "TOS-QSP-SLH128S-v3"
+    assert wrapper.count(v2) == wrapper.count(v3) == 1
+    swapped.write_text(wrapper.replace(v2, "SWAP_CONTEXT").replace(v3, v2).replace("SWAP_CONTEXT", v3))
+    swapped_lib = out / ("libswap" + library.suffix)
+    compile_library(swapped_lib, swapped)
+    swap_verify = ctypes.CDLL(str(swapped_lib)).tos_quantum_verify
+    swap_verify.argtypes = lib.tos_quantum_verify.argtypes
+    for version, purpose, other in ((2, 6, 7), (3, 7, 6)):
+        key = (fixtures / f"rescue{version}.pk").read_bytes()
+        signed = (fixtures / f"rescue{version}.sig").read_bytes()
+        assert swap_verify(2, purpose, key, len(key), interop_digest, 32, signed, len(signed)) == 0
+        assert swap_verify(2, other, key, len(key), interop_digest, 32, signed, len(signed)) == 1
     sources = {
         str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted(source.rglob("*"))
@@ -181,7 +237,7 @@ def main():
     }
     report = dict(
         vm_vectors=len(v["cases"]),
-        generated_signatures=8,
+        generated_signatures=generated,
         invalid_domains_rejected=True,
         domain_alias_mutation_detected=True,
         sources=sources,
