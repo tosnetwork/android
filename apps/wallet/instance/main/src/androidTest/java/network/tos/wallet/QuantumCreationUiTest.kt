@@ -114,13 +114,13 @@ class QuantumCreationUiTest {
         })
         assertTrue(device.wait(Until.hasObject(By.text("Create new wallet")), 15000))
     }
-    private fun chooseV1QuantumRecovery() {
+    private fun chooseQuantumRecovery(algorithm: String = "ML-DSA-44") {
         click("Restore Quantum Wallet")
         assertTrue(device.wait(Until.hasObject(By.text("Choose the PRIMARY signing algorithm")), 15000))
         for (algorithm in listOf("ML-DSA-44", "ML-DSA-65", "ML-DSA-87")) {
             assertTrue(device.hasObject(By.textStartsWith(algorithm)))
         }
-        checkNotNull(device.findObject(By.textStartsWith("ML-DSA-44"))).click()
+        checkNotNull(device.findObject(By.textStartsWith(algorithm))).click()
     }
 
     private fun click(text: String) { checkNotNull(device.wait(Until.findObject(By.text(text)), 15000)) { "Missing $text" }.click() }
@@ -1562,7 +1562,7 @@ class QuantumCreationUiTest {
         }
         openImport()
         resource("word_1").text = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
-        click("Continue"); chooseV1QuantumRecovery()
+        click("Continue"); chooseQuantumRecovery()
         assertTrue(device.wait(Until.hasObject(By.text("Confirm recovery network")), 15000))
         assertTrue(device.hasObject(By.textContains(record.profile.rootHash)))
         assertTrue(device.hasObject(By.textContains(record.profile.fileHash)))
@@ -1576,7 +1576,7 @@ class QuantumCreationUiTest {
             try {
                 openImport()
                 resource("word_1").text = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
-                click("Continue"); chooseV1QuantumRecovery()
+                click("Continue"); chooseQuantumRecovery()
                 assertTrue(device.wait(Until.hasObject(By.text("Confirm recovery network")), 15000))
                 val change = checkNotNull(device.findObject(By.res("android", "button3")))
                 assertTrue(change.text.equals("Change trusted network", ignoreCase = true)); change.click()
@@ -1584,7 +1584,7 @@ class QuantumCreationUiTest {
                 field.text = wrongValue
                 val save = checkNotNull(device.findObject(By.res("android", "button1")))
                 assertTrue(save.text.equals("Save", ignoreCase = true)); save.click()
-                click("Continue"); chooseV1QuantumRecovery()
+                click("Continue"); chooseQuantumRecovery()
                 assertTrue(device.wait(Until.hasObject(By.text("Confirm recovery network")), 15000))
                 assertTrue(device.hasObject(By.textContains(wrongValue)))
                 val useNetwork = checkNotNull(device.findObject(By.res("android", "button1")))
@@ -1644,6 +1644,27 @@ class QuantumCreationUiTest {
     }
 
     @Test fun coldRecoveryRestoresAfterUninstallWithSameAddressAndKeys() {
+        val payload = coldControl("restore")
+        val words = payload.getJSONArray("words")
+        assertEquals(24, words.length())
+        val record = restoreFromPhrase((0 until words.length()).map { words.getString(it) }, "ML-DSA-44")
+        assertTrue(coldControl("verify", publicRecoveryIdentity(record)).getBoolean("matched"))
+    }
+
+    @Test fun publicPhraseRestoresTheSelectedContractAtItsTosctlAddress() {
+        // Public cross-platform fixture, global ID 42, namespace 0x42 repeated 32 times.
+        val (algorithm, address) = when (InstrumentationRegistry.getArguments().getString("quantumWalletVersion")) {
+            "1" -> "ML-DSA-44" to "0:5376c8465ebe31309687e72a7f8e3abdd5e1092ae9943dabd920c233da08f449"
+            "2" -> "ML-DSA-87" to "0:ceaa897adfa9658c29c8bd3e9d08dc9edde78a8d1bc74a72c3440a4c34f73627"
+            "3" -> "ML-DSA-65" to "0:df60764f12b2cc96b276f7bda0781eba5e09cba83f372d6535c8f05e42eddb27"
+            else -> error("Expected quantumWalletVersion 1, 2 or 3")
+        }
+        val words = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall".split(" ")
+        val record = restoreFromPhrase(words, algorithm)
+        assertEquals(org.ton.block.AddrStd.parse(address), record.identity.address)
+    }
+
+    private fun restoreFromPhrase(words: List<String>, algorithm: String): QuantumCreationRecord {
         coldRecovery = true
         assertTrue(runBlocking { repository.getWallets() }.isEmpty())
         assertFalse(runBlocking { GlobalContext.get().get<PasscodeManager>().hasPinCode() })
@@ -1652,18 +1673,14 @@ class QuantumCreationUiTest {
             requireNotNull(args.getString("quantumRootHash")), requireNotNull(args.getString("quantumFileHash")))
         profile.save(context)
         api.setCustomTosRpcEndpoint(requireNotNull(args.getString("quantumRpc")))
-        val payload = coldControl("restore")
-        val words = payload.getJSONArray("words")
-        assertEquals(24, words.length())
         launch(); click("Import existing wallet")
         assertTrue(device.wait(Until.hasObject(By.text("Choose from the options below.")), 15000))
         device.findObjects(By.text("Import wallet")).last().click()
         assertTrue(device.wait(Until.hasObject(By.text("Enter recovery phrase")), 15000))
-        resource("word_1").text = (0 until words.length()).joinToString(" ") { words.getString(it) }
-        payload.remove("words")
+        resource("word_1").text = words.joinToString(" ")
         click("Continue")
         assertTrue(device.wait(Until.hasObject(By.text("Choose wallet format")), 15000))
-        chooseV1QuantumRecovery()
+        chooseQuantumRecovery(algorithm)
         assertTrue(device.wait(Until.hasObject(By.text("Confirm recovery network")), 15000))
         assertTrue(device.hasObject(By.textContains(profile.rootHash)))
         assertTrue(device.hasObject(By.textContains(profile.fileHash)))
@@ -1682,12 +1699,12 @@ class QuantumCreationUiTest {
         val record = QuantumCreationRecord.decode(File(context.noBackupFilesDir, "quantum-creation/${wallet.id}.json").readBytes())
         assertEquals(wallet.quantumIdentity, record.identity)
         val authority = record.identity.wallet.initialAuthority
-        val binding = QuantumSeedVault.Context(authority.namespace, authority.globalId, 0, 0)
+        val binding = QuantumSeedVault.Context(authority.namespace, authority.globalId, 0, 0, authority.contract)
         val vault = QuantumSeedVault(Security.pref(context, "_network_tos_quantum_creation_key_", "quantum_creation_custody", requireUnlockedDevice = true))
         val key = QuantumDeviceKey.get(false)
         assertArrayEquals(authority.primaryKey, vault.publicKey(wallet.id, QuantumRole.PRIMARY, binding, key))
         assertArrayEquals(authority.rescueKey, vault.publicKey(wallet.id, QuantumRole.RESCUE, binding, key))
-        assertTrue(coldControl("verify", publicRecoveryIdentity(record)).getBoolean("matched"))
+        return record
     }
 
     @Test fun trustedConfigurationIsValidatedBeforeCreationAndSurvivesReload() {
