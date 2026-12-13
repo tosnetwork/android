@@ -160,13 +160,10 @@ object QR {
                 yOutput += multiple
             }
             canvas.setBitmap(null)
-            val newBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                bitmap.copy(Bitmap.Config.HARDWARE, false)
-            } else {
-                bitmap.copy(Bitmap.Config.RGB_565, false)
-            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return bitmap
+            val hardwareBitmap = bitmap.copy(Bitmap.Config.HARDWARE, false)
             bitmap.recycle()
-            return newBitmap
+            return hardwareBitmap
         }
 
         private fun hasPoint(matrix: ByteMatrix, x: Int, y: Int): Boolean {

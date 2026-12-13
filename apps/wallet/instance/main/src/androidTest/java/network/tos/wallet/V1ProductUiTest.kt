@@ -13,6 +13,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.os.Build
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -833,8 +834,13 @@ class V1ProductUiTest {
         assertEquals(FIXTURE_ADDRESS, QRScreen.shareIntent(FIXTURE_ADDRESS).getStringExtra(Intent.EXTRA_TEXT))
 
         clickText("Copy")
-        val clipboard = instrumentation.targetContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        assertEquals(FIXTURE_ADDRESS, clipboard.primaryClip?.getItemAt(0)?.coerceToText(instrumentation.targetContext)?.toString())
+        val context = instrumentation.targetContext
+        var copied: String? = null
+        instrumentation.runOnMainSync {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            copied = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        }
+        assertEquals(FIXTURE_ADDRESS, copied)
 
         val share = device.wait(Until.findObject(By.desc("Share")), 5_000)
         assertNotNull("Receive share control is missing an accessible label", share)
@@ -1686,7 +1692,7 @@ class V1ProductUiTest {
     }
 
     private fun qrWithQuietZone(bitmap: Bitmap): Bitmap {
-        val readable = if (bitmap.config == Bitmap.Config.HARDWARE) {
+        val readable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) {
             bitmap.copy(Bitmap.Config.ARGB_8888, false)
         } else {
             bitmap
