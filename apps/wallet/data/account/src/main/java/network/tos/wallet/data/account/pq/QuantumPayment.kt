@@ -14,12 +14,13 @@ class QuantumPreparedPayment internal constructor(
     internal val observation: QuantumAccountReader.Observation, val intent: QuantumPaymentIntent,
     now: Long, ttl: Long, original: QuantumPaymentOutbox.Entry? = null,
     private val tokenObservation: QuantumAccountReader.TokenObservation? = null,
+    role: QuantumAuthRole = original?.authorization()?.role ?: QuantumAuthRole.PRIMARY,
 ) {
     val identity = observation.identity
     val profile = observation.profile
     internal val anchorBytes = profile.anchor()
     internal val walletId: UUID = observation.id
-    private val network = QuantumSelfPayNetwork.bind(observation.network, profile.globalId, now, 300)
+    private val network = QuantumSelfPayNetwork.bind(observation.network, profile.globalId, now, 300, identity.wallet.initialAuthority.contract)
     val observedBalance: BigInteger = observation.snapshot.balance
     var requiresDeployment: Boolean
         private set
@@ -28,6 +29,7 @@ class QuantumPreparedPayment internal constructor(
     internal val signingPublicKey: ByteArray
     private val simulationBytes: ByteArray
     init {
+        require(role == QuantumAuthRole.PRIMARY || identity.wallet.initialAuthority.contract != SelfPayContract.V1)
         require(now in 1..0xffffffffL && ttl in 1..3600)
         observation.requireFresh(now); network.requireSameCheckpoint(observation.proof, now)
         val state = when (val status = observation.snapshot.status) {
@@ -48,10 +50,11 @@ class QuantumPreparedPayment internal constructor(
         val time = maxOf(now, observation.network.masterchainTime,
             observation.proof.provenAccountTime(QuantumAccountReader.rawAddress(identity)))
         expiresAt = original?.deadline ?: (time + ttl); require(expiresAt in (time + 1)..0xffffffffL)
-        request = TosQuantumSelfPayRequest(identity.address, state, QuantumAuthRole.PRIMARY, expiresAt,
+        request = TosQuantumSelfPayRequest(identity.address, state, role, expiresAt,
             QuantumSelfPayAction.Execute(intent.actions()), time,
             BagOfCells(observation.network.provenConfigParam(48)).roots.single())
-        signingPublicKey = state.authority.primaryKey
+        QuantumSelfPayGas.requirePayment(observation, request.role, now)
+        signingPublicKey = if (role == QuantumAuthRole.PRIMARY) state.authority.primaryKey else state.authority.rescueKey
         if (original != null) {
             check(original.phase == QuantumPaymentOutbox.Phase.SIGNED)
             check(original.identity == identity && sameProfile(original.profile, profile) && original.intent == intent)
@@ -64,6 +67,7 @@ class QuantumPreparedPayment internal constructor(
     internal fun simulationRequest() = simulationBytes.copyOf()
     fun requireFresh(now: Long) {
         observation.requireFresh(now); network.requireSameCheckpoint(observation.proof, now)
+        QuantumSelfPayGas.requirePayment(observation, request.role, now)
         tokenObservation?.requireFresh(now)
         check(now in 1 until expiresAt) { "Authorization expired" }
     }
