@@ -4,7 +4,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
+import network.tos.blockchain.TosQuantumMnemonic
 import kotlinx.coroutines.runBlocking
 import network.tos.blockchain.ton.contract.*
 import network.tos.security.pq.*
@@ -22,28 +22,18 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class QuantumRetirementDeviceTest {
-    private class Fixture : AutoCloseable {
-        private val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val context = instrumentation.targetContext
+    private class Fixture(val contract: SelfPayContract = SelfPayContract.V1) : AutoCloseable {
+        private val proofs = QuantumPaymentProofFixture(contract)
+        val context = proofs.context
         val id = UUID.randomUUID()
         val operations = mutableSetOf<UUID>()
-        fun bytes(name: String) = instrumentation.context.assets.open("quantum-self-pay-live/$name").use { it.readBytes() }
-        var now = JSONObject(bytes("manifest.json").toString(Charsets.UTF_8)).getLong("controlled_now")
-        private val anchor = JSONObject(bytes("anchor.json").toString(Charsets.UTF_8))
-        val profile = QuantumNetworkProfile(1, anchor.getString("root_hash"), anchor.getString("file_hash"))
-        val identity = TosQuantumSelfPayIdentity.fromBoc(Base64.decode(JSONObject(bytes("public-self-pay-accounts.json").toString(Charsets.UTF_8))
-            .getJSONObject("accounts").getJSONObject("active").getString("identity_boc"), Base64.NO_WRAP))
+        var now = proofs.now
+        val profile = proofs.profile
+        val identity = proofs.identity
         val outbox = QuantumPaymentOutbox(context)
         val journal = File(context.noBackupFilesDir, "quantum-payment-outbox/${hex(identity.cell.hash().toByteArray())}.json")
-        private val names = listOf("policy/material/masterchain-info.tl", "policy/material/chain-0000.tl", "policy/material/config.tl")
-        fun transport() : QuantumProofTransport {
-            val replies = (names + listOf("active/material/chain-0000.tl", "active/material/account.tl")).map(::bytes)
-            var calls = 0
-            return QuantumProofTransport { _, maximum -> replies[calls++].also { check(it.size <= maximum) } }
-        }
-        fun accounts() = QuantumAccountReader(context, transport()) { now }
-        fun reader(transport: QuantumProofTransport = transport()) = QuantumPaymentOutcomeReader(context,
-            QuantumAccountReader(context, transport) { now }, QuantumHistoryReader.Query { _, _, _ ->
+        fun reader() = QuantumPaymentOutcomeReader(context,
+            QuantumAccountReader(context, proofs.transport()) { now }, QuantumHistoryReader.Query { _, _, _ ->
             error("Expiry cannot infer safety from history")
         }) { now }
         val observation: QuantumAccountReader.Observation
@@ -51,27 +41,34 @@ class QuantumRetirementDeviceTest {
         init {
             check(!journal.exists()) { "Fixture identity already has an authorization" }
             QuantumCreationRecord(id, profile, identity).save(context)
-            var calls = 0
-            QuantumProofSession(context, id, profile.anchor()).enrollBound(bytes("policy/request.json"), now,
-                QuantumProofTransport { _, maximum -> bytes(names[calls++]).also { check(it.size <= maximum) } })
-            observation = accounts().observe(id, identity, intArrayOf(8, 19, 48))
+            observation = proofs.enrollAndObserve(id)
             shardTime = observation.proof.provenAccountTime("0:" + hex(identity.address.address.toByteArray()))
         }
-        fun entry(phase: QuantumPaymentOutbox.Phase, deadline: Long): QuantumPaymentOutbox.Entry {
+        fun entry(phase: QuantumPaymentOutbox.Phase, deadline: Long, role: QuantumAuthRole = QuantumAuthRole.PRIMARY): QuantumPaymentOutbox.Entry {
             val intent = QuantumPaymentIntent(identity.address, BigInteger.ONE, false, "expiry fixture")
             val active = observation.snapshot.status as QuantumSelfPayAccount.Status.Active
             // These are the ORIGINAL authorization counters. Current chain counters need not match for expiry.
-            val originalState = QuantumSelfPayState(active.state.authority, epoch = 7u, primaryNonce = 9u)
-            val request = TosQuantumSelfPayRequest(identity.address, originalState, QuantumAuthRole.PRIMARY, deadline,
+            val originalState = QuantumSelfPayState(active.state.authority, walletId = active.state.walletId, epoch = 7u, primaryNonce = 9u, rescueNonce = 4u)
+            val publicKey = if (role == QuantumAuthRole.PRIMARY) active.state.authority.primaryKey else active.state.authority.rescueKey
+            val request = TosQuantumSelfPayRequest(identity.address, originalState, role, deadline,
                 QuantumSelfPayAction.Execute(intent.actions()), deadline - 1, BagOfCells(observation.network.provenConfigParam(48)).roots.single())
             val value = JSONObject().put("version", 1).put("id", UUID.randomUUID().toString())
                 .put("identity", WalletIdentity.Quantum(identity).toBase64()).put("profile", profile.json())
                 .put("intent", QuantumPaymentOutbox.encodeIntent(intent)).put("deploy", false).put("phase", phase.name)
                 .put("request", encode(BagOfCells(request.request).toByteArray())).put("request_hash", encode(request.digest))
-                .put("public_key", encode(active.state.authority.primaryKey))
+                .put("public_key", encode(publicKey))
             if (phase in setOf(QuantumPaymentOutbox.Phase.SIGNED, QuantumPaymentOutbox.Phase.SUBMITTING, QuantumPaymentOutbox.Phase.UNKNOWN)) {
                 // Canonical regression seed is public; it is never installed in production App custody.
-                val sig = QuantumCrypto.sign(QuantumRole.PRIMARY, QuantumPurpose.SELF_PAY, ByteArray(32) { 0x11 }, active.state.authority.primaryKey, request.digest)
+                val sig = if (role == QuantumAuthRole.PRIMARY) {
+                    QuantumCrypto.signPrimarySelfPay(contract.primarySuite, ByteArray(32) { 0x11 }, publicKey, request.digest)
+                } else {
+                    val words = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall".split(" ")
+                    val master = TosQuantumMnemonic.masterAndWipePassword(words, CharArray(0))
+                    val seed = QuantumKdf.deriveAndWipe(QuantumKdf.Material.RESCUE, master, active.state.authority.namespace,
+                        profile.globalId, active.state.walletId, 0)
+                    try { QuantumCrypto.sign(QuantumRole.RESCUE, contract.rescuePurpose, seed, publicKey, request.digest) }
+                    finally { seed.fill(0) }
+                }
                 val message = BagOfCells(identity.wallet.external(request.submission(sig), false)).toByteArray()
                 value.put("signature", encode(sig)).put("message", encode(message))
                 if (phase != QuantumPaymentOutbox.Phase.SIGNED) value.put("approval", JSONObject()
@@ -118,19 +115,38 @@ class QuantumRetirementDeviceTest {
             assertNull(f.outbox.pending(f.identity))
         }
     }
-    @Test fun persistedRescueDecisionDecodesAfterRestartAndRejectsPrimaryEntry() = Fixture().use { f ->
-        val entry = f.entry(QuantumPaymentOutbox.Phase.SIGNING, f.shardTime - 1)
-        val raw = f.journal.readBytes()
-        val cap = runBlocking { f.reader().retirementExpiry(f.id, f.identity) }
-        val primary = f.outbox.retire(cap, null) { f.now }
-        val changed = JSONObject(primary.decision).put("role", "RESCUE").toString()
-        val rescue = QuantumAuthorizationRetirement.Summary(changed, primary.state, primary.completedAt)
-        val reopened = QuantumAuthorizationRetirement.Summary.parse(rescue.bytes())
-        assertThrows(IllegalStateException::class.java) { reopened.requireEntry(entry, raw) }
-        assertThrows(IllegalArgumentException::class.java) {
-            QuantumAuthorizationRetirement.Summary(JSONObject(changed).put("role", "UNKNOWN").toString(), primary.state, primary.completedAt)
+    @Test fun versionedRescueRetirementReopensTheOriginalSignedEntryAndReleasesItsSlot() {
+        for (contract in listOf(SelfPayContract.V2, SelfPayContract.V3)) Fixture(contract).use { f ->
+            val entry = f.entry(QuantumPaymentOutbox.Phase.SIGNED, f.shardTime - 1, QuantumAuthRole.RESCUE)
+            val raw = f.journal.readBytes()
+            val cap = runBlocking { f.reader().retirementExpiry(f.id, f.identity) }
+            val interrupted = QuantumPaymentOutbox(f.context) {
+                if (it == "canonical.after_unlink") throw java.io.IOException("Interrupted RESCUE retirement")
+            }
+            assertThrows(java.io.IOException::class.java) { interrupted.retire(cap, null) { f.now } }
+
+            val restarted = QuantumPaymentOutbox(f.context)
+            val saved = restarted.retirementSnapshot(f.identity, entry.id)
+            assertEquals(contract, saved.authorization().contract)
+            assertEquals(QuantumAuthRole.RESCUE, saved.role)
+            assertArrayEquals(checkNotNull(entry.signedBOC), saved.signedBOC)
+            val fresh = runBlocking { f.reader().retirementExpiry(f.id, f.identity) }
+            restarted.retire(fresh, null) { f.now }
+
+            val reopened = QuantumPaymentOutbox(f.context)
+            val summary = reopened.localHistory(f.identity).single()
+            assertEquals(QuantumAuthorizationRetirement.State.RELEASE_COMPLETED, summary.state)
+            assertEquals(QuantumAuthorizationRetirement.Result.EXPIRED_UNVERIFIED, summary.result)
+            assertEquals("RESCUE", JSONObject(summary.decision).getString("role"))
+            summary.requireEntry(entry, raw)
+            assertNull(reopened.pending(f.identity))
+            val changed = JSONObject(summary.decision).put("role", "PRIMARY").toString()
+            val mismatched = QuantumAuthorizationRetirement.Summary(changed, summary.state, summary.completedAt)
+            assertThrows(IllegalStateException::class.java) { mismatched.requireEntry(entry, raw) }
+            assertThrows(IllegalArgumentException::class.java) {
+                QuantumAuthorizationRetirement.Summary(JSONObject(changed).put("role", "UNKNOWN").toString(), summary.state, summary.completedAt)
+            }
         }
-        Unit
     }
 
     @Test fun durableFaultWindowsKeepSlotBlockedAndResumeFromFullSnapshot() {

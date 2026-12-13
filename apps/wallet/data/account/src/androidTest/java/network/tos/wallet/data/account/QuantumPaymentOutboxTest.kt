@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import network.tos.security.pq.QuantumBackupInspection
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.nio.ByteOrder
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import javax.crypto.Cipher
@@ -40,6 +41,64 @@ import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.params.KeyParameter
 import network.tos.security.pq.QuantumRecoveryMaterialVault
 import javax.crypto.KeyGenerator
+
+/** Replay the protocol's signed chain, account and complete config from one checkpoint. */
+internal class QuantumPaymentProofFixture(val contract: SelfPayContract = SelfPayContract.V1) {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    val context = instrumentation.targetContext
+    private val directory = if (contract == SelfPayContract.V1) "quantum-self-pay-simulation"
+        else "quantum-self-pay-simulation/active-v17/v${contract.version}"
+    private fun asset(path: String) = instrumentation.context.assets.open(path).use { it.readBytes() }
+    private fun bytes(name: String) = asset("$directory/$name")
+    private val request = bytes("request.json")
+    private val anchor = JSONObject(bytes("anchor.json").toString(Charsets.UTF_8))
+    val now = bytes("clock.txt").toString(Charsets.UTF_8).trim().toLong()
+    val identity: TosQuantumSelfPayIdentity = if (contract == SelfPayContract.V1) {
+        val accounts = JSONObject(asset("quantum-self-pay-live/public-self-pay-accounts.json").toString(Charsets.UTF_8))
+        TosQuantumSelfPayIdentity.fromBoc(Base64.decode(accounts.getJSONObject("accounts")
+            .getJSONObject("active").getString("identity_boc"), Base64.NO_WRAP))
+    } else {
+        // The deployment has inline StateInit, with code and initial data as its first two refs.
+        val external = org.ton.boc.BagOfCells(asset("quantum-self-pay-simulation/funded-v17/v${contract.version}/message.boc")).roots.single()
+        val state = QuantumSelfPayState.parse(external.refs[1])
+        TosQuantumSelfPayIdentity(TosQuantumSelfPayWallet(state.authority, state.walletId)).also {
+            check(it.wallet.code.hash() == external.refs[0].hash() && state.authority.contract == contract)
+        }
+    }
+    val profile = QuantumNetworkProfile(identity.wallet.initialAuthority.globalId, anchor.getString("root_hash"), anchor.getString("file_hash"))
+    init { check(QuantumAccountReader.rawAddress(identity) == JSONObject(request.toString(Charsets.UTF_8)).getString("account")) }
+
+    // A target-discovery reply is an untrusted hint. The reader verifies the block and both proofs.
+    private val head: ByteArray by lazy {
+        if (contract == SelfPayContract.V1) return@lazy bytes("material/masterchain-info.tl")
+        val target = JSONObject(request.toString(Charsets.UTF_8)).getJSONObject("target")
+        fun hash(value: JSONObject, key: String) = value.getString(key).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        ByteBuffer.allocate(184).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0xa50d25c9.toInt()).putInt(-1).putLong(Long.MIN_VALUE).putInt(target.getInt("seqno"))
+            .put(hash(target, "root_hash")).put(hash(target, "file_hash")).put(ByteArray(32))
+            .putInt(-1).put(hash(anchor, "root_hash")).put(hash(anchor, "file_hash")).array()
+    }
+    fun transport() = QuantumProofTransport { query, maximum ->
+        val reply = when (ByteBuffer.wrap(query).order(ByteOrder.LITTLE_ENDIAN).int) {
+            0x89b5e62e.toInt() -> head // getMasterchainInfo
+            0xcf763830.toInt() -> bytes("material/chain-0000.tl") // getBlockProof
+            0x231f41e2 -> bytes("material/exec-config.tl") // getConfigParams
+            0xc6399fe0.toInt() -> bytes("material/account.tl") // getAccountState
+            else -> error("Unexpected journal proof query")
+        }
+        check(reply.size <= maximum)
+        reply
+    }
+    fun enroll(id: UUID) {
+        QuantumProofSession(context, id, profile.anchor()).enrollBound(request, now, transport())
+    }
+
+    fun enrollAndObserve(id: UUID): QuantumAccountReader.Observation {
+        enroll(id)
+        return QuantumAccountReader(context, transport()) { now }.observePayment(id, identity,
+            QuantumPaymentIntent(identity.address, BigInteger.ONE, false))
+    }
+}
 
 @RunWith(AndroidJUnit4::class)
 class QuantumPaymentOutboxTest {
@@ -79,14 +138,11 @@ class QuantumPaymentOutboxTest {
             "public journal password".toCharArray(), profile.globalId, hex(profile.rootHash), hex(profile.fileHash), authority.namespace)
     }
     @Test fun cancellationInsideCustodySigningKeepsDurableSlotAndNeverBroadcasts() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val context = instrumentation.targetContext
-        fun bytes(name: String) = instrumentation.context.assets.open("quantum-self-pay-live/$name").use { it.readBytes() }
-        val now = JSONObject(bytes("manifest.json").toString(Charsets.UTF_8)).getLong("controlled_now")
-        val identity = TosQuantumSelfPayIdentity.fromBoc(Base64.decode(JSONObject(bytes("public-self-pay-accounts.json").toString(Charsets.UTF_8))
-            .getJSONObject("accounts").getJSONObject("active").getString("identity_boc"), Base64.NO_WRAP))
-        val anchor = JSONObject(bytes("anchor.json").toString(Charsets.UTF_8))
-        val profile = QuantumNetworkProfile(1, anchor.getString("root_hash"), anchor.getString("file_hash"))
+        val fixture = QuantumPaymentProofFixture()
+        val context = fixture.context
+        val now = fixture.now
+        val identity = fixture.identity
+        val profile = fixture.profile
         val id = UUID.randomUUID()
         val birth = identity.cell.hash().toByteArray().joinToString("") { "%02x".format(it.toInt() and 255) }
         val journal = File(context.noBackupFilesDir, "quantum-payment-outbox/$birth.json")
@@ -98,16 +154,7 @@ class QuantumPaymentOutboxTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             QuantumCreationRecord(id, profile, identity).save(context)
-            val policyNames = listOf("policy/material/masterchain-info.tl", "policy/material/chain-0000.tl", "policy/material/config.tl")
-            fun transcript(names: List<String>): QuantumProofTransport {
-                var index = 0
-                return QuantumProofTransport { _, maximum -> bytes(names[index++]).also { check(it.size <= maximum) } }
-            }
-            QuantumProofSession(context, id, profile.anchor()).enrollBound(bytes("policy/request.json"), now,
-                transcript(policyNames))
-            val observation = QuantumAccountReader(context,
-                transcript(policyNames + listOf("active/material/chain-0000.tl", "active/material/account.tl"))) { now }
-                .observe(id, identity, intArrayOf(8, 19, 48))
+            val observation = fixture.enrollAndObserve(id)
             val insufficient = runCatching {
                 QuantumPreparedPayment(observation,
                     QuantumPaymentIntent(identity.address, observation.snapshot.balance + BigInteger.ONE,
@@ -155,27 +202,17 @@ class QuantumPaymentOutboxTest {
     }
 
     @Test fun unsignedCancelAndSigningFailurePreserveSingleDurableAuthorization() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val context = instrumentation.targetContext
-        fun bytes(name: String) = instrumentation.context.assets.open("quantum-self-pay-live/$name").use { it.readBytes() }
-        val now = JSONObject(bytes("manifest.json").toString(Charsets.UTF_8)).getLong("controlled_now")
-        val identity = TosQuantumSelfPayIdentity.fromBoc(Base64.decode(JSONObject(bytes("public-self-pay-accounts.json").toString(Charsets.UTF_8))
-            .getJSONObject("accounts").getJSONObject("active").getString("identity_boc"), Base64.NO_WRAP))
-        val anchor = JSONObject(bytes("anchor.json").toString(Charsets.UTF_8))
-        val profile = QuantumNetworkProfile(1, anchor.getString("root_hash"), anchor.getString("file_hash"))
+        val fixture = QuantumPaymentProofFixture()
+        val context = fixture.context
+        val now = fixture.now
+        val identity = fixture.identity
+        val profile = fixture.profile
         val id = UUID.randomUUID()
         val journal = File(context.noBackupFilesDir, "quantum-payment-outbox/" + identity.cell.hash().toByteArray().joinToString("") { "%02x".format(it.toInt() and 255) } + ".json")
         check(!journal.exists()) { "Fixture birth identity already has an authorization" }
         try {
             QuantumCreationRecord(id, profile, identity).save(context)
-            val policyNames = listOf("policy/material/masterchain-info.tl", "policy/material/chain-0000.tl", "policy/material/config.tl")
-            fun transcript(names: List<String>): QuantumProofTransport {
-                var index = 0
-                return QuantumProofTransport { _, maximum -> bytes(names[index++]).also { check(it.size <= maximum) } }
-            }
-            QuantumProofSession(context, id, profile.anchor()).enrollBound(bytes("policy/request.json"), now, transcript(policyNames))
-            val observation = QuantumAccountReader(context, transcript(policyNames + listOf("active/material/chain-0000.tl", "active/material/account.tl"))) { now }
-                .observe(id, identity, intArrayOf(8, 19, 48))
+            val observation = fixture.enrollAndObserve(id)
             val intent = QuantumPaymentIntent(identity.address, BigInteger.ONE, false, "durable test")
             val payment = QuantumPreparedPayment(observation, intent, now, 120)
             val outbox = QuantumPaymentOutbox(context)
@@ -525,17 +562,7 @@ class QuantumPaymentOutboxTest {
                     Os.chmod(importFile.absolutePath, 0x180)
                     assertEquals(durable.id, reopened.prepareBackupImport(backup, profile).id)
                     runBlocking {
-                        val transport = QuantumProofTransport { query, maximum ->
-                            val name = when (query.size) {
-                                4 -> "policy/material/masterchain-info.tl"
-                                168 -> "policy/material/chain-0000.tl"
-                                120 -> "active/material/account.tl"
-                                88, 96, 104 -> "policy/material/config.tl"
-                                else -> error("Unexpected public fixture query size ${query.size}")
-                            }
-                            bytes(name).also { check(it.size <= maximum) }
-                        }
-                        val reader = QuantumAccountReader(context, transport) { clock }
+                        val reader = QuantumAccountReader(context, fixture.transport()) { clock }
                         val fresh = reader.observeRecoveryImport(durable, backup, profile)
                         assertEquals(durable.id, fresh.id)
                         assertThrows(Exception::class.java) { QuantumCreationRecord.load(context, durable.id) }
